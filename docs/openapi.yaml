@@ -1,0 +1,520 @@
+openapi: 3.1.0
+info:
+  title: GenZ Land Café API
+  version: "1.0"
+  description: |
+    - Success is `{ "data": … }`. Failure is `{ "error": { code, message, requestId, details? } }`.
+      `message` is safe to show to customers.
+    - Every amount is an integer number of paisa: `19900` is Rs 199.
+    - Timestamps are ISO 8601 in UTC. Show them in `Asia/Karachi`.
+    - Request bodies are JSON, 32 KB at most. Writes from another website's page answer `403 FORBIDDEN_ORIGIN`.
+    - Any endpoint can answer `503 SERVICE_UNAVAILABLE` while the database is unreachable, or
+      `429 RATE_LIMITED` where a limit is noted. Both send `Retry-After`.
+servers:
+  - url: /api/v1
+# Public unless an operation says otherwise
+security: [{}]
+tags:
+  - name: Menu
+  - name: Ordering
+  - name: Orders
+  - name: Staff
+    description: Needs a staff session cookie. Roles are checked on the server for every request.
+paths:
+  /health:
+    get:
+      tags: [Ordering]
+      summary: Uptime check, including the database
+      responses:
+        "200": { description: Working }
+        "503": { $ref: "#/components/responses/Error" }
+  /storefront:
+    get:
+      tags: [Menu]
+      summary: Live menu and ordering setup in one uncached read
+      responses:
+        "200": { description: "Categories, products, deals and ordering info" }
+  /categories:
+    get:
+      tags: [Menu]
+      summary: Active categories in menu order, with product counts
+      responses:
+        "200": { description: Categories }
+  /products:
+    get:
+      tags: [Menu]
+      summary: Products, filtered in any combination
+      parameters:
+        - { name: category, in: query, schema: { type: string }, example: burgers }
+        - { name: q, in: query, description: Every word must match, schema: { type: string, maxLength: 80 } }
+        - { name: featured, in: query, schema: { type: string, enum: ["true", "false"] } }
+      responses:
+        "200":
+          description: Products
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Product" } }
+        "404": { $ref: "#/components/responses/Error" }
+  /products/{id}:
+    parameters: [{ $ref: "#/components/parameters/ProductId" }]
+    get:
+      tags: [Menu]
+      summary: One product
+      responses:
+        "200":
+          description: Product
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { data: { $ref: "#/components/schemas/Product" } }
+        "404": { $ref: "#/components/responses/Error" }
+  /products/{id}/variants:
+    parameters: [{ $ref: "#/components/parameters/ProductId" }]
+    get:
+      tags: [Menu]
+      summary: Sizes or portions that can be ordered now
+      responses:
+        "200": { description: "`{ label, variants }`" }
+        "404": { $ref: "#/components/responses/Error" }
+  /products/{id}/availability:
+    parameters: [{ $ref: "#/components/parameters/ProductId" }]
+    get:
+      tags: [Menu]
+      summary: Live availability of a product and each variant, never cached
+      responses:
+        "200": { description: "`{ productId, available, variants: [{ id, available }] }`" }
+        "404": { $ref: "#/components/responses/Error" }
+  /deals:
+    get:
+      tags: [Menu]
+      summary: Approved deals running now. Empty until the café approves one.
+      responses:
+        "200": { description: Deals with their product }
+  /ordering/status:
+    get:
+      tags: [Ordering]
+      summary: Whether orders are open, hours, areas, charges and payment methods
+      responses:
+        "200": { description: Ordering info with `openNow` and `nextOpening` }
+  /delivery/validate:
+    post:
+      tags: [Ordering]
+      summary: Check a delivery area
+      description: "Limit: 120 a minute per address."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [zoneId]
+              properties:
+                zoneId: { type: string }
+                subtotal: { $ref: "#/components/schemas/Paisa" }
+      responses:
+        "200": { description: "The zone and, with a subtotal, its `deliveryFee` and `meetsMinimum`" }
+        "422":
+          description: "`ZONE_UNSUPPORTED` or `DELIVERY_UNAVAILABLE`"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  /cart/quote:
+    post:
+      tags: [Ordering]
+      summary: Check a cart and work out its total
+      description: |
+        Uses database prices only. Problems are part of a `200` answer: see `items[].problem`,
+        `items[].previousUnitPrice` and `blocks`. Limit: 240 a minute per address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, items]
+              properties:
+                mode: { $ref: "#/components/schemas/Mode" }
+                zoneId: { type: [string, "null"] }
+                items: { $ref: "#/components/schemas/Items" }
+                promoCode: { type: string }
+      responses:
+        "200":
+          description: Quote
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { data: { $ref: "#/components/schemas/Quote" } }
+        "422": { $ref: "#/components/responses/Error" }
+  /orders:
+    post:
+      tags: [Orders]
+      summary: Place an order as a guest
+      description: |
+        The order starts as `RECEIVED`; staff accept it. Repeating a request with the same
+        `Idempotency-Key` returns the first order with `200` and `replayed: true`.
+        Limits: 40 per 10 minutes per address, 12 an hour per mobile number.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: One UUID per checkout, reused for every retry
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer, mode, paymentMethod, items, expectedTotal]
+              properties:
+                customer:
+                  type: object
+                  required: [name, phone]
+                  properties:
+                    name: { type: string, minLength: 2, maxLength: 80 }
+                    phone: { type: string, description: "Pakistani mobile in any usual form. Saved as +923XXXXXXXXX.", example: 0300 1234567 }
+                mode: { $ref: "#/components/schemas/Mode" }
+                zoneId: { type: [string, "null"], description: Required for delivery }
+                address: { type: string, maxLength: 160, description: Required for delivery }
+                addressDetails: { type: string, maxLength: 120 }
+                instructions: { type: string, maxLength: 200 }
+                paymentMethod: { type: string, enum: [CASH_ON_DELIVERY, CASH_AT_PICKUP], description: "Card, JazzCash and Easypaisa answer PAYMENT_UNAVAILABLE until integrated." }
+                items: { $ref: "#/components/schemas/Items" }
+                promoCode: { type: string }
+                expectedTotal: { $ref: "#/components/schemas/Paisa" }
+      responses:
+        "200": { description: Repeat of an earlier request }
+        "201":
+          description: Order saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      reference: { type: string, example: GZ-7KQ4M2XH }
+                      token: { type: string, description: "Opens the order. Keep it private and out of URLs." }
+                      status: { $ref: "#/components/schemas/OrderStatus" }
+                      total: { $ref: "#/components/schemas/Paisa" }
+                      replayed: { type: boolean }
+        "400":
+          description: "`IDEMPOTENCY_KEY_REQUIRED` or `INVALID_JSON`"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "409":
+          description: |
+            `CART_CHANGED` or `TOTAL_CHANGED` with `details.quote`, `RESTAURANT_CLOSED`, or
+            `ORDER_ALREADY_PLACED` with `details.order` when an edited retry reuses the key of an order that went through.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "422":
+          description: |
+            `VALIDATION_FAILED` with `details.fields`, `ZONE_REQUIRED`, `ZONE_UNSUPPORTED`, `BELOW_MINIMUM`,
+            `DELIVERY_UNAVAILABLE`, `PICKUP_UNAVAILABLE`, `PAYMENT_UNAVAILABLE` or `INVALID_PROMO`.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503":
+          description: "`ORDERING_OFF` or `SERVICE_UNAVAILABLE`"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  /orders/{reference}:
+    get:
+      tags: [Orders]
+      summary: Follow an order with its token
+      description: "Never includes the customer's name, number or address. Limit: 120 a minute per address."
+      parameters:
+        - { name: reference, in: path, required: true, schema: { type: string } }
+        - { name: X-Order-Token, in: header, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { data: { $ref: "#/components/schemas/TrackedOrder" } }
+        "404": { $ref: "#/components/responses/Error" }
+  /orders/track:
+    post:
+      tags: [Orders]
+      summary: Find an order by reference and mobile number
+      description: "Returns `{ order, token }`. Wrong details and missing orders get the same answer. Limits: 30 per 15 minutes per address, 10 an hour per reference."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reference, phone]
+              properties:
+                reference: { type: string, example: GZ-7KQ4M2XH }
+                phone: { type: string }
+      responses:
+        "200": { description: Order and its token }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/me:
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Signed-in staff member, role and permissions
+      responses:
+        "200": { description: Staff member }
+        "401": { $ref: "#/components/responses/Error" }
+  /admin/orders:
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Orders, newest first
+      description: Needs `orders.read`. `customer` is null without `customers.read`.
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/OrderStatus" } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 30 } }
+        - { name: cursor, in: query, description: "`nextCursor` from the previous page", schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: "`{ orders, nextCursor }`" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/orders/{id}:
+    parameters: [{ $ref: "#/components/parameters/OrderId" }]
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: One order, with the moves this person may make in `nextStatuses`
+      responses:
+        "200": { description: Order }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/orders/{id}/status:
+    parameters: [{ $ref: "#/components/parameters/OrderId" }]
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Move an order along
+      description: |
+        | From | To | Permission |
+        |---|---|---|
+        | RECEIVED | ACCEPTED, REJECTED | orders.accept |
+        | ACCEPTED | PREPARING | orders.prepare |
+        | PREPARING | READY_FOR_PICKUP (pickup) | orders.prepare |
+        | PREPARING | OUT_FOR_DELIVERY (delivery) | orders.dispatch |
+        | READY_FOR_PICKUP, OUT_FOR_DELIVERY | COMPLETED | orders.complete |
+        | Any unfinished status | CANCELLED | orders.cancel |
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, expectedStatus]
+              properties:
+                status: { $ref: "#/components/schemas/OrderStatus" }
+                expectedStatus: { $ref: "#/components/schemas/OrderStatus" }
+                note: { type: string, maxLength: 300 }
+      responses:
+        "200": { description: Updated order }
+        "403": { $ref: "#/components/responses/Error" }
+        "409":
+          description: "`INVALID_TRANSITION`, or `STATUS_CONFLICT` if someone else moved it first"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  /admin/orders/{id}/payment:
+    parameters: [{ $ref: "#/components/parameters/OrderId" }]
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Record what happened with a cash payment
+      description: Needs `payments.update`. Completing an order does not mark it paid.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [PAID, FAILED, REFUNDED] }
+                note: { type: string, maxLength: 300 }
+      responses:
+        "200": { description: Updated order }
+        "409": { $ref: "#/components/responses/Error" }
+  /admin/products/{id}/availability:
+    parameters: [{ $ref: "#/components/parameters/ProductId" }]
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Mark a product or one variant sold out or available
+      description: Needs `menu.availability`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [available]
+              properties:
+                available: { type: boolean }
+                variantId: { type: string }
+      responses:
+        "200": { description: Updated product }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/ordering:
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Whether ordering is live and what is still missing
+      responses:
+        "200": { description: "`{ enabled, live, missing, pauseMessage }`" }
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Turn online ordering on or off
+      description: Needs `ordering.manage`. Turning it on answers `409 NOT_READY` until everything is set up.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+                pauseMessage: { type: [string, "null"], maxLength: 160 }
+      responses:
+        "200": { description: New state }
+        "409": { $ref: "#/components/responses/Error" }
+  /sign-in/email:
+    servers: [{ url: /api/auth }]
+    post:
+      tags: [Staff]
+      summary: Staff sign-in
+      description: |
+        Served by Better Auth, so the answer is not wrapped in `data`. Sets an HttpOnly cookie for 12 hours.
+        Limit: 5 per 5 minutes per address. There is no sign-up endpoint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+      responses:
+        "200": { description: Signed in }
+        "401": { description: Wrong details or disabled account }
+  /sign-out:
+    servers: [{ url: /api/auth }]
+    post:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: End the session
+      responses:
+        "200": { description: Signed out }
+components:
+  securitySchemes:
+    staffSession: { type: apiKey, in: cookie, name: genz-staff.session_token }
+  parameters:
+    ProductId: { name: id, in: path, required: true, schema: { type: string }, example: plain-fries }
+    OrderId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+  responses:
+    Error:
+      description: Refused
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Paisa: { type: integer, minimum: 0, example: 19900 }
+    Mode: { type: string, enum: [delivery, pickup] }
+    OrderStatus: { type: string, enum: [RECEIVED, ACCEPTED, PREPARING, READY_FOR_PICKUP, OUT_FOR_DELIVERY, COMPLETED, REJECTED, CANCELLED] }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string, example: VALIDATION_FAILED }
+            message: { type: string }
+            requestId: { type: string, format: uuid, description: Matches the server log }
+            details: { type: object }
+    Items:
+      type: array
+      minItems: 1
+      maxItems: 40
+      items:
+        type: object
+        required: [productId, quantity]
+        properties:
+          productId: { type: string, example: broast }
+          variantId: { type: [string, "null"], example: half }
+          addOnIds: { type: array, items: { type: string } }
+          quantity: { type: integer, minimum: 1, maximum: 50 }
+          instructions: { type: string, maxLength: 200 }
+          expectedUnitPrice: { type: integer, description: Price the customer saw. Only compared. }
+    Product:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        category: { type: string }
+        categoryLabel: { type: string }
+        type: { type: string, enum: [fixed, size, quantity, customizable, combo] }
+        description: { type: [string, "null"] }
+        serving: { type: [string, "null"] }
+        image: { type: [object, "null"], properties: { src: { type: string }, alt: { type: string } } }
+        basePrice: { type: integer, description: Lowest variant price where there are variants }
+        variantLabel: { type: [string, "null"] }
+        variants:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              name: { type: string }
+              detail: { type: string }
+              price: { $ref: "#/components/schemas/Paisa" }
+              available: { type: boolean }
+        addOns: { type: array, items: { type: object } }
+        includes: { type: array, items: { type: object } }
+        available: { type: boolean }
+        featured: { type: boolean }
+    Totals:
+      type: object
+      properties:
+        subtotal: { $ref: "#/components/schemas/Paisa" }
+        discount: { $ref: "#/components/schemas/Paisa" }
+        deliveryFee: { type: [integer, "null"], description: null while the charge is unknown }
+        total: { $ref: "#/components/schemas/Paisa" }
+    Quote:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              productId: { type: string }
+              variantId: { type: [string, "null"] }
+              name: { type: string }
+              quantity: { type: integer }
+              unitPrice: { type: [integer, "null"] }
+              lineTotal: { type: [integer, "null"] }
+              problem: { type: [string, "null"], enum: [PRODUCT_NOT_FOUND, PRODUCT_UNAVAILABLE, VARIANT_REQUIRED, INVALID_VARIANT, VARIANT_UNAVAILABLE, INVALID_ADD_ON, null] }
+              previousUnitPrice: { type: [integer, "null"] }
+              message: { type: [string, "null"] }
+        totals: { $ref: "#/components/schemas/Totals" }
+        blocks: { type: array, items: { type: object, properties: { code: { type: string }, message: { type: string } } } }
+        ready: { type: boolean }
+        estimatedMinutes: { type: [integer, "null"] }
+    TrackedOrder:
+      type: object
+      properties:
+        reference: { type: string }
+        status: { $ref: "#/components/schemas/OrderStatus" }
+        mode: { $ref: "#/components/schemas/Mode" }
+        zoneName: { type: [string, "null"] }
+        placedAt: { type: string, format: date-time }
+        estimatedMinutes: { type: [integer, "null"] }
+        items: { type: array, items: { type: object } }
+        totals: { $ref: "#/components/schemas/Totals" }
+        payment: { type: [object, "null"] }
+        history: { type: array, items: { type: object, properties: { status: { $ref: "#/components/schemas/OrderStatus" }, at: { type: string, format: date-time } } } }

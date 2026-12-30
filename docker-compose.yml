@@ -1,0 +1,23 @@
+# Local development database. Production should use a managed PostgreSQL.
+name: genz-land
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: genz
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: genz_land
+      TZ: UTC
+    ports:
+      # Bound to this machine only
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U genz -d genz_land"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+volumes:
+  db-data:

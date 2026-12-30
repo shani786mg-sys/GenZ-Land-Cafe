@@ -1,0 +1,651 @@
+// GenZ Land Café database. Opens in dbdiagram.io or any DBML viewer.
+// Source of truth: prisma/schema.prisma and prisma/migrations.
+//
+// Money: every *_minor column is an integer number of paisa (Rs 1 = 100).
+// Time: every timestamp is timestamptz in UTC, shown in Asia/Karachi.
+// Opening hours are minutes after midnight in the branch's timezone. A closing
+// time at or before the opening time runs past midnight.
+// Order items copy names and prices, so menu edits never change past orders.
+
+Project genz_land {
+  database_type: 'PostgreSQL'
+}
+
+Enum "CustomizationKind" {
+  ADD_ON
+  INCLUDED
+}
+
+Enum "DiscountType" {
+  PERCENT
+  FIXED
+}
+
+Enum "Fulfilment" {
+  DELIVERY
+  PICKUP
+}
+
+Enum "OrderStatus" {
+  RECEIVED
+  ACCEPTED
+  PREPARING
+  READY_FOR_PICKUP
+  OUT_FOR_DELIVERY
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+Enum "PaymentMethod" {
+  CASH_ON_DELIVERY
+  CASH_AT_PICKUP
+  CARD
+  JAZZCASH
+  EASYPAISA
+}
+
+Enum "PaymentStatus" {
+  PENDING
+  PAID
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
+Enum "ProductType" {
+  FIXED
+  SIZE
+  QUANTITY
+  CUSTOMIZABLE
+  COMBO
+}
+
+Table restaurant_settings {
+  id integer [pk, not null, default: `1`]
+  ordering_enabled boolean [not null, default: `false`]
+  pause_message text
+  currency "character(3)" [not null, default: `'PKR'::bpchar`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  Note: '''
+    One row (id = 1). Ordering is off until an authorized person turns it on.
+    Check settings_single_row: ((id = 1))
+  '''
+}
+
+Table branches {
+  id uuid [pk, not null]
+  slug text [not null, unique]
+  name text [not null]
+  phone text [not null]
+  street text [not null]
+  locality text [not null]
+  city text [not null]
+  postal_code text [not null]
+  timezone text [not null, default: `'Asia/Karachi'::text`]
+  active boolean [not null, default: `true`]
+  delivery_enabled boolean [not null, default: `false`]
+  pickup_enabled boolean [not null, default: `false`]
+  preparation_minutes integer
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  Note: '''
+    Check branch_preparation_positive: ((preparation_minutes > 0))
+  '''
+}
+
+Table branch_hours {
+  id uuid [pk, not null]
+  branch_id uuid [not null]
+  day_of_week smallint [not null]
+  opens_at smallint [not null]
+  closes_at smallint [not null]
+
+  indexes {
+    (branch_id, day_of_week, opens_at) [unique]
+  }
+
+  Note: '''
+    Several rows per day are allowed (split shifts). closesAt at or before opensAt means the shift runs past midnight.
+    Check hours_day: (((day_of_week >= 0) AND (day_of_week <= 6)))
+    Check hours_time: ((((opens_at >= 0) AND (opens_at <= 1439)) AND ((closes_at >= 0) AND (closes_at <= 1439))))
+  '''
+}
+
+Table delivery_zones {
+  id uuid [pk, not null]
+  branch_id uuid [not null]
+  slug text [not null]
+  name text [not null]
+  active boolean [not null, default: `true`]
+  minimum_order_minor integer [not null, default: `0`]
+  delivery_minutes integer
+  display_order integer [not null, default: `0`]
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  indexes {
+    (branch_id, slug) [unique]
+  }
+
+  Note: '''
+    Check zone_minimum: ((minimum_order_minor >= 0))
+    Check zone_minutes: ((delivery_minutes > 0))
+  '''
+}
+
+Table delivery_charges {
+  id uuid [pk, not null]
+  zone_id uuid [not null]
+  min_subtotal_minor integer [not null, default: `0`]
+  fee_minor integer [not null]
+
+  indexes {
+    (zone_id, min_subtotal_minor) [unique]
+  }
+
+  Note: '''
+    The charge from a given subtotal upwards. One row at 0 is a flat fee. A zone without a row at 0 is treated as unconfigured and takes no orders.
+    Check charge_amounts: (((fee_minor >= 0) AND (min_subtotal_minor >= 0)))
+  '''
+}
+
+Table payment_method_settings {
+  method "PaymentMethod" [pk, not null]
+  enabled boolean [not null, default: `false`]
+
+  Note: '''
+    What the restaurant accepts. A method also needs a working integration in code.
+  '''
+}
+
+Table categories {
+  id uuid [pk, not null]
+  slug text [not null, unique]
+  name text [not null]
+  item_label text [not null]
+  image_url text [not null]
+  image_alt text [not null]
+  active boolean [not null, default: `true`]
+  display_order integer [not null]
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+}
+
+Table products {
+  id uuid [pk, not null]
+  slug text [not null, unique]
+  category_id uuid [not null]
+  name text [not null]
+  type "ProductType" [not null]
+  description text
+  serving text
+  price_minor integer
+  variant_label text
+  available boolean [not null, default: `true`]
+  active boolean [not null, default: `true`]
+  featured boolean [not null, default: `false`]
+  display_order integer [not null]
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  indexes {
+    (category_id, display_order)
+  }
+
+  Note: '''
+    Check product_price_positive: ((price_minor > 0))
+  '''
+}
+
+Table product_images {
+  id uuid [pk, not null]
+  product_id uuid [not null]
+  url text [not null]
+  alt text [not null]
+  display_order integer [not null, default: `0`]
+
+  indexes {
+    (product_id, display_order) [unique]
+  }
+}
+
+Table product_variants {
+  id uuid [pk, not null]
+  product_id uuid [not null]
+  code text [not null]
+  name text [not null]
+  detail text
+  price_minor integer [not null]
+  available boolean [not null, default: `true`]
+  display_order integer [not null]
+
+  indexes {
+    (product_id, code) [unique]
+  }
+
+  Note: '''
+    Check variant_price_positive: ((price_minor > 0))
+  '''
+}
+
+Table add_ons {
+  id uuid [pk, not null]
+  code text [not null, unique]
+  name text [not null]
+  price_minor integer [not null]
+  available boolean [not null, default: `true`]
+
+  Note: '''
+    Check add_on_price: ((price_minor >= 0))
+  '''
+}
+
+Table product_add_ons {
+  product_id uuid [not null]
+  add_on_id uuid [not null]
+  display_order integer [not null, default: `0`]
+
+  indexes {
+    (product_id, add_on_id) [pk]
+    (add_on_id)
+  }
+}
+
+Table combo_items {
+  combo_id uuid [not null]
+  component_id uuid [not null]
+  quantity integer [not null]
+
+  indexes {
+    (combo_id, component_id) [pk]
+    (component_id)
+  }
+
+  Note: '''
+    Check combo_not_itself: ((combo_id <> component_id))
+    Check combo_quantity: ((quantity > 0))
+  '''
+}
+
+Table deals {
+  id uuid [pk, not null]
+  slug text [not null, unique]
+  title text [not null]
+  product_id uuid [not null]
+  approved_at "timestamp(3) with time zone"
+  starts_at "timestamp(3) with time zone"
+  ends_at "timestamp(3) with time zone"
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (product_id)
+  }
+
+  Note: '''
+    Advertises a combo product. Shown only when approved and inside its dates.
+    Check deal_dates: ((ends_at > starts_at))
+  '''
+}
+
+Table customers {
+  id uuid [pk, not null]
+  phone text [not null, unique]
+  name text [not null]
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  Note: '''
+    Created from guest orders and keyed by mobile number. The number is not verified, so nothing here is ever shown to someone who only knows the number.
+  '''
+}
+
+Table customer_addresses {
+  id uuid [pk, not null]
+  customer_id uuid [not null]
+  zone_id uuid [not null]
+  line text [not null]
+  details text [not null, default: `''::text`]
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  last_used_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (zone_id)
+    (customer_id, zone_id, line, details) [unique]
+  }
+}
+
+Table orders {
+  id uuid [pk, not null]
+  reference text [not null, unique]
+  branch_id uuid [not null]
+  customer_id uuid [not null]
+  fulfilment "Fulfilment" [not null]
+  status "OrderStatus" [not null, default: `'RECEIVED'::"OrderStatus"`]
+  customer_name text [not null]
+  customer_phone text [not null]
+  delivery_zone_id uuid
+  delivery_zone_name text
+  address_line text
+  address_details text
+  instructions text
+  currency "character(3)" [not null]
+  subtotal_minor integer [not null]
+  discount_minor integer [not null, default: `0`]
+  delivery_fee_minor integer [not null, default: `0`]
+  total_minor integer [not null]
+  estimated_minutes integer
+  idempotency_key uuid [not null, unique]
+  request_hash "character(64)" [not null]
+  placed_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  indexes {
+    (status, placed_at)
+    (branch_id, placed_at)
+    (customer_id, placed_at)
+    (delivery_zone_id)
+  }
+
+  Note: '''
+    Names, prices and the address are copied in, so an order never changes when the menu or the customer record does.
+    Check order_amounts: (((subtotal_minor >= 0) AND (discount_minor >= 0) AND (delivery_fee_minor >= 0) AND (discount_minor <= subtotal_minor)))
+    Check order_delivery_details: ((((fulfilment = 'DELIVERY'::"Fulfilment") AND (delivery_zone_name IS NOT NULL) AND (address_line IS NOT NULL)) OR ((fulfilment = 'PICKUP'::"Fulfilment") AND (delivery_zone_name IS NULL) AND (address_line IS NULL) AND (delivery_fee_minor = 0))))
+    Check order_total_adds_up: ((total_minor = ((subtotal_minor - discount_minor) + delivery_fee_minor)))
+  '''
+}
+
+Table order_items {
+  id uuid [pk, not null]
+  order_id uuid [not null]
+  position integer [not null]
+  product_id uuid
+  variant_id uuid
+  product_name text [not null]
+  category_name text [not null]
+  variant_name text
+  variant_detail text
+  unit_price_minor integer [not null]
+  quantity integer [not null]
+  line_total_minor integer [not null]
+  instructions text
+
+  indexes {
+    (product_id)
+    (variant_id)
+    (order_id, position) [unique]
+  }
+
+  Note: '''
+    Check item_quantity: ((quantity > 0))
+    Check item_total_adds_up: ((line_total_minor = (unit_price_minor * quantity)))
+  '''
+}
+
+Table order_item_customizations {
+  id uuid [pk, not null]
+  order_item_id uuid [not null]
+  kind "CustomizationKind" [not null]
+  add_on_id uuid
+  name text [not null]
+  quantity integer [not null, default: `1`]
+  price_minor integer [not null, default: `0`]
+
+  indexes {
+    (order_item_id)
+    (add_on_id)
+  }
+
+  Note: '''
+    Check customization_amounts: (((quantity > 0) AND (price_minor >= 0)))
+  '''
+}
+
+Table order_status_history {
+  id uuid [pk, not null]
+  order_id uuid [not null]
+  from_status "OrderStatus"
+  to_status "OrderStatus" [not null]
+  changed_by_id text
+  note text
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (order_id, created_at)
+    (changed_by_id)
+  }
+
+  Note: '''
+    Append-only. fromStatus is null and changedById is null on the first row, which the customer's own checkout creates.
+  '''
+}
+
+Table payments {
+  id uuid [pk, not null]
+  order_id uuid [not null]
+  method "PaymentMethod" [not null]
+  status "PaymentStatus" [not null, default: `'PENDING'::"PaymentStatus"`]
+  amount_minor integer [not null]
+  currency "character(3)" [not null]
+  provider text
+  provider_reference text
+  failure_reason text
+  paid_at "timestamp(3) with time zone"
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  indexes {
+    (order_id)
+    (status)
+    (provider, provider_reference) [unique]
+  }
+
+  Note: '''
+    One row per attempt, so a failed card payment can be followed by another. Card numbers are never stored: only the provider's own reference.
+    Check payment_amount: ((amount_minor >= 0))
+    Check payment_paid_at: (((status <> 'PAID'::"PaymentStatus") OR (paid_at IS NOT NULL)))
+  '''
+}
+
+Table promo_codes {
+  id uuid [pk, not null]
+  code text [not null, unique]
+  type "DiscountType" [not null]
+  value integer [not null]
+  min_subtotal_minor integer [not null, default: `0`]
+  max_discount_minor integer
+  usage_limit integer
+  used_count integer [not null, default: `0`]
+  per_customer_limit integer
+  active boolean [not null, default: `false`]
+  starts_at "timestamp(3) with time zone"
+  ends_at "timestamp(3) with time zone"
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+
+  Note: '''
+    Check promo_limits: (((used_count >= 0) AND ((usage_limit IS NULL) OR (used_count <= usage_limit))))
+    Check promo_value: (((value > 0) AND ((type <> 'PERCENT'::"DiscountType") OR (value <= 100))))
+  '''
+}
+
+Table promo_redemptions {
+  order_id uuid [pk, not null]
+  promo_code_id uuid [not null]
+  customer_id uuid [not null]
+  discount_minor integer [not null]
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (promo_code_id, customer_id)
+    (customer_id)
+  }
+}
+
+Table roles {
+  key text [pk, not null]
+  name text [not null]
+}
+
+Table permissions {
+  key text [pk, not null]
+  description text [not null]
+}
+
+Table role_permissions {
+  role_key text [not null]
+  permission_key text [not null]
+
+  indexes {
+    (role_key, permission_key) [pk]
+    (permission_key)
+  }
+}
+
+Table admin_users {
+  id text [pk, not null]
+  name text [not null]
+  email text [not null, unique]
+  email_verified boolean [not null, default: `false`]
+  image text
+  role_key text [not null]
+  active boolean [not null, default: `true`]
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  indexes {
+    (role_key)
+  }
+
+  Note: '''
+    Staff only. Customers never sign in here. The next four models use the field names Better Auth expects.
+  '''
+}
+
+Table admin_sessions {
+  id text [pk, not null]
+  user_id text [not null]
+  token text [not null, unique]
+  expires_at "timestamp(3) with time zone" [not null]
+  ip_address text
+  user_agent text
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  indexes {
+    (user_id)
+  }
+}
+
+Table admin_accounts {
+  id text [pk, not null]
+  user_id text [not null]
+  account_id text [not null]
+  provider_id text [not null]
+  password text
+  access_token text
+  refresh_token text
+  id_token text
+  access_token_expires_at "timestamp(3) with time zone"
+  refresh_token_expires_at "timestamp(3) with time zone"
+  scope text
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  indexes {
+    (user_id)
+    (provider_id, account_id) [unique]
+  }
+
+  Note: '''
+    Holds the scrypt password hash
+  '''
+}
+
+Table admin_verifications {
+  id text [pk, not null]
+  identifier text [not null]
+  value text [not null]
+  expires_at "timestamp(3) with time zone" [not null]
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at "timestamp(3) with time zone" [not null]
+
+  indexes {
+    (identifier)
+  }
+}
+
+Table activity_logs {
+  id uuid [pk, not null]
+  admin_user_id text
+  action text [not null]
+  entity_type text [not null]
+  entity_id text [not null]
+  metadata jsonb [not null, default: `'{}'::jsonb`]
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (entity_type, entity_id)
+    (admin_user_id, created_at)
+  }
+}
+
+Table rate_limits {
+  key text [pk, not null]
+  count integer [not null]
+  window_ends_at "timestamp(3) with time zone" [not null]
+
+  indexes {
+    (window_ends_at)
+  }
+
+  Note: '''
+    Shared by every server instance. Keys hold a hash, never a raw IP or number.
+  '''
+}
+
+Table auth_rate_limits {
+  id text [pk, not null]
+  key text [not null, unique]
+  count integer [not null]
+  last_request bigint [not null]
+
+  Note: '''
+    Better Auth's own sign-in limiter
+  '''
+}
+
+Ref: branch_hours.branch_id > branches.id [delete: cascade]
+Ref: delivery_zones.branch_id > branches.id [delete: cascade]
+Ref: delivery_charges.zone_id > delivery_zones.id [delete: cascade]
+Ref: products.category_id > categories.id [delete: restrict]
+Ref: product_images.product_id > products.id [delete: cascade]
+Ref: product_variants.product_id > products.id [delete: cascade]
+Ref: product_add_ons.add_on_id > add_ons.id [delete: cascade]
+Ref: product_add_ons.product_id > products.id [delete: cascade]
+Ref: combo_items.combo_id > products.id [delete: cascade]
+Ref: combo_items.component_id > products.id [delete: restrict]
+Ref: deals.product_id > products.id [delete: restrict]
+Ref: customer_addresses.customer_id > customers.id [delete: cascade]
+Ref: customer_addresses.zone_id > delivery_zones.id [delete: cascade]
+Ref: orders.branch_id > branches.id [delete: restrict]
+Ref: orders.customer_id > customers.id [delete: restrict]
+Ref: orders.delivery_zone_id > delivery_zones.id [delete: set null]
+Ref: order_items.order_id > orders.id [delete: cascade]
+Ref: order_items.product_id > products.id [delete: set null]
+Ref: order_items.variant_id > product_variants.id [delete: set null]
+Ref: order_item_customizations.add_on_id > add_ons.id [delete: set null]
+Ref: order_item_customizations.order_item_id > order_items.id [delete: cascade]
+Ref: order_status_history.changed_by_id > admin_users.id [delete: restrict]
+Ref: order_status_history.order_id > orders.id [delete: cascade]
+Ref: payments.order_id > orders.id [delete: cascade]
+Ref: promo_redemptions.customer_id > customers.id [delete: restrict]
+Ref: promo_redemptions.order_id > orders.id [delete: cascade]
+Ref: promo_redemptions.promo_code_id > promo_codes.id [delete: restrict]
+Ref: role_permissions.permission_key > permissions.key [delete: cascade]
+Ref: role_permissions.role_key > roles.key [delete: cascade]
+Ref: admin_users.role_key > roles.key [delete: restrict]
+Ref: admin_sessions.user_id > admin_users.id [delete: cascade]
+Ref: admin_accounts.user_id > admin_users.id [delete: cascade]
+Ref: activity_logs.admin_user_id > admin_users.id [delete: set null]

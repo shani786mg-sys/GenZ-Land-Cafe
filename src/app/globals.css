@@ -1,0 +1,675 @@
+@import "tailwindcss";
+
+/* Midnight Gold. The default palette is removed so only brand tokens exist. */
+@theme {
+  --color-*: initial;
+  --color-primary: #fec40b;
+  --color-hover: #ffd65a;
+  --color-background: #10100e;
+  --color-surface: #1d1c18;
+  --color-foreground: #f7f4ec;
+  --color-muted: #bdb7aa;
+  --color-border: #38342b;
+  --color-control: #77736a;
+
+  /* Semantic only: never decorative */
+  --color-success: #7cc68a;
+  --color-danger: #ff8a75;
+
+  --font-sans: var(--font-manrope), system-ui, sans-serif;
+  --font-display: var(--font-barlow), "Arial Narrow", sans-serif;
+
+  --radius-*: initial;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-full: 9999px;
+
+  --text-hero: clamp(2.9rem, 15.4vw, 6rem);
+  --text-title: clamp(2.5rem, 5vw, 4.25rem);
+  --text-heading: clamp(2rem, 3.4vw, 3rem);
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root {
+  color-scheme: dark;
+  --header-h: 4rem;
+}
+
+@media (min-width: 64rem) {
+  :root {
+    --header-h: 5rem;
+    --text-hero: clamp(6rem, 8.2vw, 8.5rem);
+  }
+}
+
+@layer base {
+  html {
+    background: var(--color-background);
+    scroll-padding-top: calc(var(--header-h) + 5rem);
+    scrollbar-gutter: stable;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
+
+  html:has(dialog[open]) {
+    overflow: hidden;
+  }
+
+  body {
+    background: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    font-weight: 500;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button:not(:disabled),
+  label:has(input[type="radio"]) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 3px;
+  }
+
+  ::selection {
+    background: var(--color-primary);
+    color: var(--color-background);
+  }
+}
+
+@utility wrap {
+  margin-inline: auto;
+  width: 100%;
+  max-width: 84rem;
+  padding-inline: 1rem;
+
+  @media (min-width: 40rem) {
+    padding-inline: 1.5rem;
+  }
+  @media (min-width: 64rem) {
+    padding-inline: 2.5rem;
+  }
+}
+
+@utility display-hero {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: var(--text-hero);
+  line-height: 0.84;
+  letter-spacing: -0.015em;
+  text-transform: uppercase;
+}
+
+@utility display-title {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: var(--text-title);
+  line-height: 0.9;
+  letter-spacing: -0.01em;
+  text-transform: uppercase;
+}
+
+@utility display-heading {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: var(--text-heading);
+  line-height: 0.95;
+  text-transform: uppercase;
+}
+
+@utility price {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@utility pb-safe {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+/* Sheets: bottom sheet on phones, side panel or centred dialog above that */
+.sheet {
+  position: fixed;
+  inset: auto 0 0 0;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  max-height: 92dvh;
+  padding: 0;
+  overflow: hidden;
+  color: var(--color-foreground);
+  background: var(--color-surface);
+  border: 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.sheet[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.sheet::backdrop {
+  background: rgb(8 8 7 / 0.78);
+}
+
+.sheet[data-side="full"] {
+  inset: 0;
+  height: 100dvh;
+  max-height: none;
+  border-top: 0;
+}
+
+@media (min-width: 48rem) {
+  .sheet[data-side="full"] {
+    inset: 0 0 0 auto;
+    width: 28rem;
+    border-left: 1px solid var(--color-border);
+  }
+
+  .sheet[data-side="bottom"] {
+    inset: 0;
+    margin: auto;
+    width: min(100% - 3rem, var(--sheet-w, 56rem));
+    height: fit-content;
+    max-height: 88dvh;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+  }
+}
+
+/* ---------- Motion ----------
+   Transforms and opacity only. Everything is declared inside no-preference, so
+   reduced motion gets the finished state with no overrides needed. */
+
+/* Rolling numbers. The outgoing value only exists while motion is allowed. */
+.ticker {
+  position: relative;
+  display: inline-block;
+  clip-path: inset(-0.05em -0.5em);
+}
+.ticker > span:first-child {
+  display: inline-block;
+}
+.ticker-out {
+  display: none;
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+
+/* The GZ mark in flight. A dark edge keeps the yellow G visible over yellow. */
+.fly-mark {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 60;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  pointer-events: none;
+  background: none;
+  border: 0;
+  filter: drop-shadow(0 0 1.5px var(--color-background)) drop-shadow(0 0 1px var(--color-background));
+  will-change: transform, opacity;
+}
+
+/* Cart badge and the highlight behind the icon */
+.cart-ring {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px var(--color-primary);
+}
+.cart-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.25rem;
+  min-width: 1.25rem;
+  padding-inline: 0.25rem;
+  border-radius: var(--radius-full);
+  background: var(--color-primary);
+  color: var(--color-background);
+  font-size: 0.75rem;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.cart-badge:not([data-show]),
+.in-cart-tag:not([data-show]) {
+  opacity: 0;
+  scale: 0.5;
+}
+.in-cart-tag {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-primary);
+  color: var(--color-background);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  transform-origin: top left;
+  pointer-events: none;
+}
+.cart-bar:not([data-open]) {
+  visibility: hidden;
+  translate: 0 100%;
+}
+
+/* Add button and quantity selector: two faces in one fixed box */
+.add-control > * {
+  position: absolute;
+  inset: 0;
+}
+.add-control:not([data-in-cart]) .step-face,
+.add-control[data-in-cart] .add-face {
+  opacity: 0;
+}
+
+/* Size and portion options: one highlight slides between three equal columns */
+.option-highlight {
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  left: 0;
+  width: calc((100% - 1rem) / 3);
+  border-radius: var(--radius-sm);
+  background: var(--color-primary);
+  transform: translateX(calc(var(--i) * (100% + 0.5rem)));
+}
+.option-highlight:not([data-show]) {
+  opacity: 0;
+}
+.size-art {
+  scale: var(--size);
+}
+
+/* Menu category bar: the marker behind the active chip */
+.chip-marker {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-primary);
+}
+
+/* Category rail: one highlight slides between equal-width cards */
+.rail {
+  --gap: 0.5rem;
+  --card: 6.75rem;
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: var(--card);
+  gap: var(--gap);
+  width: max-content;
+}
+.rail-highlight {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: var(--card);
+  border-radius: var(--radius-md);
+  background: var(--color-primary);
+  transform: translateX(calc(var(--i) * (100% + var(--gap))));
+}
+@media (min-width: 64rem) {
+  .rail {
+    --gap: 0.625rem;
+    --card: calc((100% - 9 * var(--gap)) / 10);
+    width: 100%;
+  }
+}
+
+/* Hero */
+.hero {
+  --stage: clamp(13rem, 36svh, 20rem);
+  --dir: 1;
+  touch-action: pan-y pinch-zoom;
+}
+@media (min-width: 48rem) {
+  .hero {
+    --stage: 24rem;
+  }
+}
+@media (min-width: 64rem) {
+  .hero {
+    --stage: clamp(22rem, calc(100svh - var(--header-h) - 15rem), 33rem);
+  }
+}
+.hero-slide,
+.hero-glow {
+  grid-area: 1 / 1;
+  opacity: 0;
+}
+.hero-slide {
+  visibility: hidden;
+}
+.hero-slide[data-active],
+.hero-glow[data-active] {
+  opacity: 1;
+  visibility: visible;
+}
+.hero-glow {
+  position: absolute;
+  inset: 0;
+}
+.hero-product {
+  position: relative;
+  width: min(100%, calc(var(--stage) * var(--ratio)));
+}
+.hero-shadow {
+  position: absolute;
+  z-index: -1;
+  inset: auto 4% -5%;
+  height: 16%;
+  background: radial-gradient(closest-side, rgb(0 0 0 / 0.85), rgb(0 0 0 / 0.4) 55%, transparent);
+}
+.hero-line {
+  display: block;
+  overflow: hidden;
+  /* Room for the display face's overshoot, so the mask never clips it */
+  padding-block: 0.06em;
+  margin-block: -0.06em;
+}
+.hero-line > span {
+  display: block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ticker-out {
+    display: inline-block;
+    animation: tick-out 260ms var(--ease-out) forwards;
+  }
+  .ticker-in {
+    animation: tick-in 260ms var(--ease-out);
+  }
+  .ticker[data-down] {
+    --roll: -1;
+  }
+
+  .cart-badge,
+  .in-cart-tag {
+    transition:
+      opacity 180ms ease-out,
+      scale 280ms cubic-bezier(0.34, 1.4, 0.64, 1);
+  }
+  .cart-bar {
+    transition:
+      translate 380ms var(--ease-out),
+      visibility 0s;
+  }
+  .cart-bar:not([data-open]) {
+    transition:
+      translate 260ms ease-in,
+      visibility 0s 260ms;
+  }
+
+  .add-control > * {
+    transition:
+      opacity 180ms ease-out,
+      scale 260ms var(--ease-out),
+      background-color 150ms;
+  }
+  .add-control:not([data-in-cart]) .step-face {
+    scale: 0.92;
+  }
+  .add-control[data-in-cart] .add-face {
+    scale: 1.04;
+  }
+
+  .option-highlight {
+    transition:
+      transform 340ms var(--ease-out),
+      opacity 160ms ease-out;
+  }
+  .size-art {
+    transition: scale 420ms cubic-bezier(0.34, 1.3, 0.64, 1);
+  }
+  .chip-marker {
+    transition:
+      transform 360ms var(--ease-out),
+      width 360ms var(--ease-out),
+      opacity 160ms ease-out;
+  }
+
+  .rail-highlight {
+    transition:
+      transform 420ms var(--ease-out),
+      opacity 200ms ease-out;
+  }
+
+  .hero-slide {
+    transition:
+      opacity 380ms ease-out,
+      visibility 0s 380ms;
+  }
+  .hero-slide[data-active] {
+    transition:
+      opacity 200ms ease-out,
+      visibility 0s;
+  }
+  .hero-glow {
+    transition: opacity 1000ms ease-in-out;
+  }
+  .hero-slide[data-active] .hero-line > span {
+    animation: hero-line 760ms var(--ease-out) backwards;
+    animation-delay: calc(120ms + var(--i) * 90ms);
+  }
+  .hero-slide[data-active] .hero-actions {
+    animation: rise 600ms var(--ease-out) 420ms backwards;
+  }
+  .hero-enter {
+    transition: transform 420ms ease-in;
+    transform: translateX(calc(var(--dir) * -7%)) scale(0.96);
+  }
+  .hero-slide[data-active] .hero-enter {
+    transform: none;
+    transition: none;
+    animation: hero-food 900ms var(--ease-out) backwards;
+  }
+  /* First paint: move only, never hide the largest image on the page */
+  .hero[data-initial] .hero-slide[data-active] .hero-enter {
+    animation-name: hero-food-initial;
+  }
+  .hero-slide[data-active] .hero-float {
+    animation: hero-float 5s ease-in-out infinite alternate;
+  }
+  .hero-slide[data-active] .hero-shadow {
+    animation: hero-shadow 5s ease-in-out infinite alternate;
+  }
+  .hero-parallax {
+    transform: translate3d(
+      calc(var(--px, 0) * -16px + var(--drag, 0px)),
+      calc(var(--py, 0) * -10px),
+      0
+    );
+    transition: transform 500ms var(--ease-out);
+  }
+  .hero[data-dragging] .hero-parallax {
+    transition: none;
+  }
+  .hero-progress {
+    transform-origin: left;
+    animation: hero-progress var(--duration) linear both;
+  }
+  .hero[data-paused] :is(.hero-progress, .hero-float, .hero-shadow) {
+    animation-play-state: paused !important;
+  }
+
+  .rise {
+    animation: rise 520ms var(--ease-out) backwards;
+    animation-delay: calc(var(--i, 0) * 45ms);
+  }
+  .pop {
+    animation: pop 320ms var(--ease-out);
+  }
+  .page-in {
+    animation: fade 260ms ease-out;
+  }
+
+  /* Sections ease in as they scroll into view, where the browser supports it */
+  @supports (animation-timeline: view()) {
+    .reveal {
+      animation: reveal linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry min(14rem, 60%);
+    }
+  }
+
+  .sheet[open] {
+    animation: sheet-up 320ms var(--ease-out);
+  }
+  .sheet[open]::backdrop {
+    animation: fade 220ms ease-out;
+  }
+  .sheet[data-closing]::backdrop {
+    animation: fade-out 200ms ease-in forwards;
+  }
+  .sheet[data-closing] {
+    animation: sheet-up-out 200ms ease-in forwards;
+  }
+  @media (min-width: 48rem) {
+    .sheet[data-side="full"] {
+      animation-name: sheet-in;
+    }
+    .sheet[data-side="full"][data-closing] {
+      animation-name: sheet-in-out;
+    }
+    .sheet[data-side="bottom"] {
+      animation-name: sheet-zoom;
+    }
+    .sheet[data-side="bottom"][data-closing] {
+      animation-name: sheet-zoom-out;
+    }
+  }
+}
+
+@keyframes hero-line {
+  from {
+    transform: translateY(105%);
+  }
+}
+@keyframes hero-food {
+  from {
+    opacity: 0;
+    transform: translateX(calc(var(--dir) * 14%)) scale(0.9) rotate(calc(var(--dir) * 3deg));
+  }
+}
+@keyframes hero-food-initial {
+  from {
+    transform: translateY(6%) scale(0.94);
+  }
+}
+@keyframes hero-float {
+  to {
+    transform: translateY(-10px);
+  }
+}
+@keyframes hero-shadow {
+  to {
+    transform: scaleX(0.94);
+    opacity: 0.75;
+  }
+}
+@keyframes hero-progress {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(1rem);
+  }
+}
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(2rem);
+  }
+}
+@keyframes pop {
+  from {
+    transform: scale(0.6);
+  }
+  60% {
+    transform: scale(1.15);
+  }
+}
+@keyframes tick-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--roll, 1) * 90%));
+  }
+}
+@keyframes tick-out {
+  to {
+    opacity: 0;
+    transform: translateY(calc(var(--roll, 1) * -90%));
+  }
+}
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheet-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+@keyframes sheet-zoom {
+  from {
+    opacity: 0;
+    transform: translateY(1rem) scale(0.97);
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes sheet-up-out {
+  to {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheet-in-out {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes sheet-zoom-out {
+  to {
+    opacity: 0;
+    transform: translateY(0.5rem) scale(0.98);
+  }
+}

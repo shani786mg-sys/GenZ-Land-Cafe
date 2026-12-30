@@ -1,0 +1,657 @@
+// GenZ Land Café database.
+//
+// Money:  every *Minor column is an integer number of paisa (Rs 1 = 100).
+// Time:   every timestamp is timestamptz in UTC. Opening hours are minutes after
+//         midnight in the branch's own timezone (Asia/Karachi).
+// Rules the ORM cannot express (totals that must add up, value ranges, the
+// single settings row) are CHECK constraints in the first migration.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ProductType {
+  FIXED
+  SIZE
+  QUANTITY
+  CUSTOMIZABLE
+  COMBO
+}
+
+enum Fulfilment {
+  DELIVERY
+  PICKUP
+}
+
+enum OrderStatus {
+  RECEIVED
+  ACCEPTED
+  PREPARING
+  READY_FOR_PICKUP
+  OUT_FOR_DELIVERY
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH_ON_DELIVERY
+  CASH_AT_PICKUP
+  CARD
+  JAZZCASH
+  EASYPAISA
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
+enum CustomizationKind {
+  ADD_ON
+  /// Part of a combo, recorded so the kitchen knows what to make
+  INCLUDED
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED
+}
+
+// ---------- Restaurant ----------
+
+/// One row (id = 1). Ordering is off until an authorized person turns it on.
+model RestaurantSettings {
+  id              Int      @id @default(1)
+  orderingEnabled Boolean  @default(false) @map("ordering_enabled")
+  /// Shown to customers while ordering is off after launch, e.g. "Closed for Eid"
+  pauseMessage    String?  @map("pause_message")
+  currency        String   @default("PKR") @db.Char(3)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("restaurant_settings")
+}
+
+model Branch {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  slug               String   @unique
+  name               String
+  phone              String
+  street             String
+  locality           String
+  city               String
+  postalCode         String   @map("postal_code")
+  timezone           String   @default("Asia/Karachi")
+  active             Boolean  @default(true)
+  deliveryEnabled    Boolean  @default(false) @map("delivery_enabled")
+  pickupEnabled      Boolean  @default(false) @map("pickup_enabled")
+  /// null: not confirmed, so no time is promised
+  preparationMinutes Int?     @map("preparation_minutes")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  hours  BranchHours[]
+  zones  DeliveryZone[]
+  orders Order[]
+
+  @@map("branches")
+}
+
+/// Several rows per day are allowed (split shifts). closesAt at or before opensAt
+/// means the shift runs past midnight.
+model BranchHours {
+  id        String @id @default(uuid(7)) @db.Uuid
+  branchId  String @map("branch_id") @db.Uuid
+  /// 0 = Sunday … 6 = Saturday
+  dayOfWeek Int    @map("day_of_week") @db.SmallInt
+  opensAt   Int    @map("opens_at") @db.SmallInt
+  closesAt  Int    @map("closes_at") @db.SmallInt
+
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, dayOfWeek, opensAt])
+  @@map("branch_hours")
+}
+
+model DeliveryZone {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  branchId          String   @map("branch_id") @db.Uuid
+  slug              String
+  name              String
+  active            Boolean  @default(true)
+  minimumOrderMinor Int      @default(0) @map("minimum_order_minor")
+  /// Travel time after preparation. null: not confirmed
+  deliveryMinutes   Int?     @map("delivery_minutes")
+  displayOrder      Int      @default(0) @map("display_order")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  branch    Branch            @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  charges   DeliveryCharge[]
+  orders    Order[]
+  addresses CustomerAddress[]
+
+  @@unique([branchId, slug])
+  @@map("delivery_zones")
+}
+
+/// The charge from a given subtotal upwards. One row at 0 is a flat fee. A zone
+/// without a row at 0 is treated as unconfigured and takes no orders.
+model DeliveryCharge {
+  id               String @id @default(uuid(7)) @db.Uuid
+  zoneId           String @map("zone_id") @db.Uuid
+  minSubtotalMinor Int    @default(0) @map("min_subtotal_minor")
+  feeMinor         Int    @map("fee_minor")
+
+  zone DeliveryZone @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+
+  @@unique([zoneId, minSubtotalMinor])
+  @@map("delivery_charges")
+}
+
+/// What the restaurant accepts. A method also needs a working integration in code.
+model PaymentMethodSetting {
+  method  PaymentMethod @id
+  enabled Boolean       @default(false)
+
+  @@map("payment_method_settings")
+}
+
+// ---------- Menu ----------
+
+model Category {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  slug         String   @unique
+  name         String
+  /// Singular noun that tells apart items such as "Strawberry"
+  itemLabel    String   @map("item_label")
+  imageUrl     String   @map("image_url")
+  imageAlt     String   @map("image_alt")
+  active       Boolean  @default(true)
+  displayOrder Int      @map("display_order")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  products Product[]
+
+  @@map("categories")
+}
+
+model Product {
+  id           String      @id @default(uuid(7)) @db.Uuid
+  slug         String      @unique
+  categoryId   String      @map("category_id") @db.Uuid
+  name         String
+  type         ProductType
+  description  String?
+  serving      String?
+  /// null when the price comes from the variants
+  priceMinor   Int?        @map("price_minor")
+  variantLabel String?     @map("variant_label")
+  /// Sold out when false: still listed, cannot be ordered
+  available    Boolean     @default(true)
+  /// Off the menu when false. Products are never deleted once ordered.
+  active       Boolean     @default(true)
+  featured     Boolean     @default(false)
+  displayOrder Int         @map("display_order")
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  category   Category         @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  images     ProductImage[]
+  variants   ProductVariant[]
+  addOns     ProductAddOn[]
+  components ComboItem[]      @relation("combo")
+  partOf     ComboItem[]      @relation("component")
+  deals      Deal[]
+  orderItems OrderItem[]
+
+  @@index([categoryId, displayOrder])
+  @@map("products")
+}
+
+model ProductImage {
+  id           String @id @default(uuid(7)) @db.Uuid
+  productId    String @map("product_id") @db.Uuid
+  url          String
+  alt          String
+  displayOrder Int    @default(0) @map("display_order")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, displayOrder])
+  @@map("product_images")
+}
+
+model ProductVariant {
+  id           String  @id @default(uuid(7)) @db.Uuid
+  productId    String  @map("product_id") @db.Uuid
+  /// Stable public id within the product, e.g. "small"
+  code         String
+  name         String
+  detail       String?
+  priceMinor   Int     @map("price_minor")
+  available    Boolean @default(true)
+  displayOrder Int     @map("display_order")
+
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+
+  @@unique([productId, code])
+  @@map("product_variants")
+}
+
+model AddOn {
+  id         String  @id @default(uuid(7)) @db.Uuid
+  code       String  @unique
+  name       String
+  priceMinor Int     @map("price_minor")
+  available  Boolean @default(true)
+
+  products       ProductAddOn[]
+  customizations OrderItemCustomization[]
+
+  @@map("add_ons")
+}
+
+model ProductAddOn {
+  productId    String @map("product_id") @db.Uuid
+  addOnId      String @map("add_on_id") @db.Uuid
+  displayOrder Int    @default(0) @map("display_order")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  addOn   AddOn   @relation(fields: [addOnId], references: [id], onDelete: Cascade)
+
+  @@id([productId, addOnId])
+  @@index([addOnId])
+  @@map("product_add_ons")
+}
+
+model ComboItem {
+  comboId     String @map("combo_id") @db.Uuid
+  componentId String @map("component_id") @db.Uuid
+  quantity    Int
+
+  combo     Product @relation("combo", fields: [comboId], references: [id], onDelete: Cascade)
+  component Product @relation("component", fields: [componentId], references: [id], onDelete: Restrict)
+
+  @@id([comboId, componentId])
+  @@index([componentId])
+  @@map("combo_items")
+}
+
+/// Advertises a combo product. Shown only when approved and inside its dates.
+model Deal {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  slug       String    @unique
+  title      String
+  productId  String    @map("product_id") @db.Uuid
+  approvedAt DateTime? @map("approved_at") @db.Timestamptz(3)
+  startsAt   DateTime? @map("starts_at") @db.Timestamptz(3)
+  endsAt     DateTime? @map("ends_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([productId])
+  @@map("deals")
+}
+
+// ---------- Customers ----------
+
+/// Created from guest orders and keyed by mobile number. The number is not
+/// verified, so nothing here is ever shown to someone who only knows the number.
+model Customer {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  phone     String   @unique
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  addresses   CustomerAddress[]
+  orders      Order[]
+  redemptions PromoRedemption[]
+
+  @@map("customers")
+}
+
+model CustomerAddress {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  zoneId     String   @map("zone_id") @db.Uuid
+  line       String
+  details    String   @default("")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  lastUsedAt DateTime @default(now()) @map("last_used_at") @db.Timestamptz(3)
+
+  customer Customer     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  zone     DeliveryZone @relation(fields: [zoneId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, zoneId, line, details])
+  @@index([zoneId])
+  @@map("customer_addresses")
+}
+
+// ---------- Orders ----------
+
+/// Names, prices and the address are copied in, so an order never changes when
+/// the menu or the customer record does.
+model Order {
+  id               String      @id @default(uuid(7)) @db.Uuid
+  /// Random and customer-facing, e.g. GZ-7KQ4M2XH. Never sequential.
+  reference        String      @unique
+  branchId         String      @map("branch_id") @db.Uuid
+  customerId       String      @map("customer_id") @db.Uuid
+  fulfilment       Fulfilment
+  status           OrderStatus @default(RECEIVED)
+  customerName     String      @map("customer_name")
+  customerPhone    String      @map("customer_phone")
+  deliveryZoneId   String?     @map("delivery_zone_id") @db.Uuid
+  deliveryZoneName String?     @map("delivery_zone_name")
+  addressLine      String?     @map("address_line")
+  addressDetails   String?     @map("address_details")
+  instructions     String?
+  currency         String      @db.Char(3)
+  subtotalMinor    Int         @map("subtotal_minor")
+  discountMinor    Int         @default(0) @map("discount_minor")
+  deliveryFeeMinor Int         @default(0) @map("delivery_fee_minor")
+  totalMinor       Int         @map("total_minor")
+  /// Preparation plus delivery time as configured when the order was placed
+  estimatedMinutes Int?        @map("estimated_minutes")
+  /// One per checkout attempt: a repeat returns the first order
+  idempotencyKey   String      @unique @map("idempotency_key") @db.Uuid
+  requestHash      String      @map("request_hash") @db.Char(64)
+  placedAt         DateTime    @default(now()) @map("placed_at") @db.Timestamptz(3)
+  updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  branch     Branch               @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  customer   Customer             @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  zone       DeliveryZone?        @relation(fields: [deliveryZoneId], references: [id], onDelete: SetNull)
+  items      OrderItem[]
+  history    OrderStatusHistory[]
+  payments   Payment[]
+  redemption PromoRedemption?
+
+  @@index([status, placedAt])
+  @@index([branchId, placedAt])
+  @@index([customerId, placedAt])
+  @@index([deliveryZoneId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id             String  @id @default(uuid(7)) @db.Uuid
+  orderId        String  @map("order_id") @db.Uuid
+  position       Int
+  productId      String? @map("product_id") @db.Uuid
+  variantId      String? @map("variant_id") @db.Uuid
+  productName    String  @map("product_name")
+  categoryName   String  @map("category_name")
+  variantName    String? @map("variant_name")
+  variantDetail  String? @map("variant_detail")
+  /// Includes the add-ons
+  unitPriceMinor Int     @map("unit_price_minor")
+  quantity       Int
+  lineTotalMinor Int     @map("line_total_minor")
+  instructions   String?
+
+  order          Order                    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product        Product?                 @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant        ProductVariant?          @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  customizations OrderItemCustomization[]
+
+  @@unique([orderId, position])
+  @@index([productId])
+  @@index([variantId])
+  @@map("order_items")
+}
+
+model OrderItemCustomization {
+  id          String            @id @default(uuid(7)) @db.Uuid
+  orderItemId String            @map("order_item_id") @db.Uuid
+  kind        CustomizationKind
+  addOnId     String?           @map("add_on_id") @db.Uuid
+  name        String
+  quantity    Int               @default(1)
+  priceMinor  Int               @default(0) @map("price_minor")
+
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  addOn     AddOn?    @relation(fields: [addOnId], references: [id], onDelete: SetNull)
+
+  @@index([orderItemId])
+  @@index([addOnId])
+  @@map("order_item_customizations")
+}
+
+/// Append-only. fromStatus is null and changedById is null on the first row,
+/// which the customer's own checkout creates.
+model OrderStatusHistory {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  orderId     String       @map("order_id") @db.Uuid
+  fromStatus  OrderStatus? @map("from_status")
+  toStatus    OrderStatus  @map("to_status")
+  changedById String?      @map("changed_by_id")
+  note        String?
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order     Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  changedBy AdminUser? @relation(fields: [changedById], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+  @@index([changedById])
+  @@map("order_status_history")
+}
+
+/// One row per attempt, so a failed card payment can be followed by another.
+/// Card numbers are never stored: only the provider's own reference.
+model Payment {
+  id                String        @id @default(uuid(7)) @db.Uuid
+  orderId           String        @map("order_id") @db.Uuid
+  method            PaymentMethod
+  status            PaymentStatus @default(PENDING)
+  amountMinor       Int           @map("amount_minor")
+  currency          String        @db.Char(3)
+  provider          String?
+  providerReference String?       @map("provider_reference")
+  failureReason     String?       @map("failure_reason")
+  paidAt            DateTime?     @map("paid_at") @db.Timestamptz(3)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerReference])
+  @@index([orderId])
+  @@index([status])
+  @@map("payments")
+}
+
+model PromoCode {
+  id               String       @id @default(uuid(7)) @db.Uuid
+  /// Stored in upper case
+  code             String       @unique
+  type             DiscountType
+  /// Whole percent for PERCENT, paisa for FIXED
+  value            Int
+  minSubtotalMinor Int          @default(0) @map("min_subtotal_minor")
+  maxDiscountMinor Int?         @map("max_discount_minor")
+  usageLimit       Int?         @map("usage_limit")
+  usedCount        Int          @default(0) @map("used_count")
+  perCustomerLimit Int?         @map("per_customer_limit")
+  active           Boolean      @default(false)
+  startsAt         DateTime?    @map("starts_at") @db.Timestamptz(3)
+  endsAt           DateTime?    @map("ends_at") @db.Timestamptz(3)
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  redemptions PromoRedemption[]
+
+  @@map("promo_codes")
+}
+
+model PromoRedemption {
+  orderId       String   @id @map("order_id") @db.Uuid
+  promoCodeId   String   @map("promo_code_id") @db.Uuid
+  customerId    String   @map("customer_id") @db.Uuid
+  discountMinor Int      @map("discount_minor")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  promoCode PromoCode @relation(fields: [promoCodeId], references: [id], onDelete: Restrict)
+  customer  Customer  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+
+  @@index([promoCodeId, customerId])
+  @@index([customerId])
+  @@map("promo_redemptions")
+}
+
+// ---------- Administration ----------
+
+model Role {
+  key         String           @id
+  name        String
+  permissions RolePermission[]
+  users       AdminUser[]
+
+  @@map("roles")
+}
+
+model Permission {
+  key         String           @id
+  description String
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleKey       String @map("role_key")
+  permissionKey String @map("permission_key")
+
+  role       Role       @relation(fields: [roleKey], references: [key], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+
+  @@id([roleKey, permissionKey])
+  @@index([permissionKey])
+  @@map("role_permissions")
+}
+
+/// Staff only. Customers never sign in here. The next four models use the field
+/// names Better Auth expects.
+model AdminUser {
+  id            String   @id
+  name          String
+  email         String   @unique
+  emailVerified Boolean  @default(false) @map("email_verified")
+  image         String?
+  roleKey       String   @map("role_key")
+  /// Switching this off blocks access at once, even with a live session
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  role          Role                 @relation(fields: [roleKey], references: [key], onDelete: Restrict)
+  sessions      AdminSession[]
+  accounts      AdminAccount[]
+  statusChanges OrderStatusHistory[]
+  activity      ActivityLog[]
+
+  @@index([roleKey])
+  @@map("admin_users")
+}
+
+model AdminSession {
+  id        String   @id
+  userId    String   @map("user_id")
+  token     String   @unique
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(3)
+  ipAddress String?  @map("ip_address")
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user AdminUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("admin_sessions")
+}
+
+/// Holds the scrypt password hash
+model AdminAccount {
+  id                    String    @id
+  userId                String    @map("user_id")
+  accountId             String    @map("account_id")
+  providerId            String    @map("provider_id")
+  password              String?
+  accessToken           String?   @map("access_token")
+  refreshToken          String?   @map("refresh_token")
+  idToken               String?   @map("id_token")
+  accessTokenExpiresAt  DateTime? @map("access_token_expires_at") @db.Timestamptz(3)
+  refreshTokenExpiresAt DateTime? @map("refresh_token_expires_at") @db.Timestamptz(3)
+  scope                 String?
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user AdminUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, accountId])
+  @@index([userId])
+  @@map("admin_accounts")
+}
+
+model AdminVerification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([identifier])
+  @@map("admin_verifications")
+}
+
+model ActivityLog {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  adminUserId String?  @map("admin_user_id")
+  /// e.g. "order.status"
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  /// Never contains customer details
+  metadata    Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  adminUser AdminUser? @relation(fields: [adminUserId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([adminUserId, createdAt])
+  @@map("activity_logs")
+}
+
+/// Shared by every server instance. Keys hold a hash, never a raw IP or number.
+model RateLimit {
+  key          String   @id
+  count        Int
+  windowEndsAt DateTime @map("window_ends_at") @db.Timestamptz(3)
+
+  @@index([windowEndsAt])
+  @@map("rate_limits")
+}
+
+/// Better Auth's own sign-in limiter
+model AuthRateLimit {
+  id          String @id
+  key         String @unique
+  count       Int
+  lastRequest BigInt @map("last_request")
+
+  @@map("auth_rate_limits")
+}
