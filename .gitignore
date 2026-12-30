@@ -4,6 +4,7 @@ node_modules/
 out/
 build/
 coverage/
+test-results/
 next-env.d.ts
 *.tsbuildinfo
 src/generated/
