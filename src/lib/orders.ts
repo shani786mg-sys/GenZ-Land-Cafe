@@ -1,7 +1,7 @@
 "use client";
 
 import { createStore } from "@/lib/store";
-import type { OrderStatus, PaymentMethodId, PaymentStatus } from "@/lib/types";
+import type { OrderStatus, PaymentStatus } from "@/lib/types";
 
 export interface SavedOrder {
   reference: string;
@@ -59,14 +59,6 @@ export const checkoutAttempt = {
     return next.key;
   },
   finish: () => attempt.set(null),
-};
-
-export const paymentLabels: Record<PaymentMethodId, string> = {
-  CASH_ON_DELIVERY: "Cash on Delivery",
-  CASH_AT_PICKUP: "Cash at Pickup",
-  CARD: "Card",
-  JAZZCASH: "JazzCash",
-  EASYPAISA: "Easypaisa",
 };
 
 export const paymentStatusLabels: Record<PaymentStatus, string> = {

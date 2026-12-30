@@ -169,7 +169,7 @@ function Zone({ draft: d, onChange, onRemove }: { draft: Draft; onChange: (part:
           <label htmlFor={`${id}-time`} className="text-sm text-muted">Travel time, minutes</label>
           <input id={`${id}-time`} inputMode="numeric" value={d.minutes} onChange={(e) => onChange({ minutes: e.target.value })} className={`${inputStyle} mt-1 w-full`} />
         </div>
-        <button type="button" onClick={onRemove} aria-label={`Remove ${name}`} className={`${iconButton} self-end hover:text-danger`}>
+        <button type="button" onClick={onRemove} aria-label={`Remove ${name}`} className={`${iconButton} self-end hover:text-danger!`}>
           <Trash2 size={18} aria-hidden />
         </button>
       </div>
@@ -199,7 +199,7 @@ function Zone({ draft: d, onChange, onRemove }: { draft: Draft; onChange: (part:
                 type="button"
                 aria-label={`Remove charge ${i + 1} for ${name}`}
                 onClick={() => onChange({ charges: d.charges.filter((x) => x.key !== c.key) })}
-                className={`${iconButton} hover:text-danger`}
+                className={`${iconButton} hover:text-danger!`}
               >
                 <Trash2 size={16} aria-hidden />
               </button>

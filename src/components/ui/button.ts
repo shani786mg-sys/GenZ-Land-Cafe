@@ -5,6 +5,9 @@ const variants = {
   primary:
     "bg-primary text-background hover:bg-hover disabled:bg-border disabled:text-muted disabled:hover:bg-border",
   outline: "border border-control text-foreground hover:border-foreground hover:bg-foreground/5",
+  danger: "bg-danger text-background hover:bg-danger/85 disabled:bg-border disabled:text-muted",
+  dangerOutline: "border border-control text-danger hover:border-danger hover:bg-danger/10 disabled:text-muted",
+  dangerQuiet: "text-danger hover:underline",
   quiet: "text-foreground hover:text-primary",
 };
 

@@ -70,6 +70,17 @@ describe("access", () => {
     expect(statuses.at(-1)).toBe(429);
   });
 
+  it("lets a whole shift sign in from the café's one address", async () => {
+    const headers = { "x-forwarded-for": freshIp() };
+    const attempt = (email: string, password: string) =>
+      authPost(request("/api/auth/sign-in/email", { headers, body: { email, password } }));
+    for (let i = 0; i < 12; i++) expect((await attempt("order_manager@example.test", PASSWORD)).status).toBe(200);
+    // One account being guessed doesn't lock out a colleague, only itself.
+    for (let i = 0; i < 6; i++) await attempt("order_manager@example.test", "wrong password!");
+    expect((await attempt("order_manager@example.test", PASSWORD)).status).toBe(429);
+    expect((await attempt("Super_Admin@example.test", PASSWORD)).status).toBe(200);
+  });
+
   it("locks out a disabled account at once, including its open sessions", async () => {
     const where = { email: "kitchen_staff@example.test" };
     await db().adminUser.update({ where, data: { active: false } });

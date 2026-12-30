@@ -105,7 +105,7 @@ export function OrderActions({ order, full = false }: { order: StaffOrder; full?
           type="button"
           disabled={busy}
           onClick={() => setEnding("CANCELLED")}
-          className={button("outline", "md", "text-danger")}
+          className={button("dangerOutline", "md")}
         >
           Cancel order
         </button>
@@ -188,7 +188,7 @@ function ReasonDialog({
           <button
             type="submit"
             disabled={busy}
-            className={button("primary", "md", "flex-1 bg-danger hover:bg-danger/85")}
+            className={button("danger", "md", "flex-1")}
           >
             {busy ? "Saving…" : `${verb} order`}
           </button>

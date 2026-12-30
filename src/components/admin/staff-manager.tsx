@@ -110,7 +110,7 @@ export function StaffManager() {
                         if (s.active && !window.confirm(`Remove access for ${s.name}? They are signed out at once.`)) return;
                         void change(s, { active: !s.active }, `${s.name} ${s.active ? "no longer has access" : "has access again"}.`);
                       }}
-                      className={button("outline", "sm", s.active ? "text-danger" : "")}
+                      className={button(s.active ? "dangerOutline" : "outline", "sm")}
                     >
                       {s.active ? "Deactivate" : "Activate"}
                     </button>
@@ -122,7 +122,7 @@ export function StaffManager() {
         </ul>
 
         <Panel title="What each role can do">
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className="w-full min-w-3xl text-sm">
               <thead className="border-b border-border">
                 <tr>

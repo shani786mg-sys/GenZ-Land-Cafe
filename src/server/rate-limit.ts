@@ -19,13 +19,20 @@ interface Limit {
   windowSeconds: number;
 }
 
+const keyOf = ({ action, subject }: Pick<Limit, "action" | "subject">) =>
+  `${action}:${createHmac("sha256", env().ORDER_TOKEN_SECRET).update(subject).digest("base64url").slice(0, 32)}`;
+
+/** Starts the count again, once someone has proved who they are. */
+export async function clearRateLimit(limit: Pick<Limit, "action" | "subject">): Promise<void> {
+  await db().rateLimit.deleteMany({ where: { key: keyOf(limit) } });
+}
+
 /**
  * Fixed-window counter in PostgreSQL, so it holds across server instances. One
  * atomic statement: parallel requests cannot slip past the limit.
  */
 export async function rateLimit({ action, subject, max, windowSeconds }: Limit): Promise<void> {
-  const digest = createHmac("sha256", env().ORDER_TOKEN_SECRET).update(subject).digest("base64url");
-  const key = `${action}:${digest.slice(0, 32)}`;
+  const key = keyOf({ action, subject });
   const [row] = await db().$queryRaw<{ count: number; retry: number }[]>`
     INSERT INTO rate_limits AS r (key, count, window_ends_at)
     VALUES (${key}, 1, now() + make_interval(secs => ${windowSeconds}::int))

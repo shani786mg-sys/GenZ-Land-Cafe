@@ -139,7 +139,7 @@ export function OrderingControls() {
                 "All online orders are stopped.",
               )
             }
-            className={button("outline", "md", "w-full border-danger text-danger hover:border-danger hover:bg-danger/10")}
+            className={button("dangerOutline", "md", "w-full")}
           >
             Stop all orders
           </button>

@@ -21,7 +21,8 @@ import {
   type CheckoutErrors,
   type CheckoutFields,
 } from "@/lib/checkout-validation";
-import { checkoutAttempt, paymentLabels, saveOrder } from "@/lib/orders";
+import { checkoutAttempt, saveOrder } from "@/lib/orders";
+import { paymentLabels } from "@/lib/payment";
 import { updatePreferences, useDeliveryZone, usePreferences } from "@/lib/preferences";
 import { computeTotals, formatPrice } from "@/lib/pricing";
 import { toOrderItems, useQuote } from "@/lib/quote";

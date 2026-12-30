@@ -158,7 +158,7 @@ function Hours({ hours, save, saving }: { hours: Shift[] } & FormProps) {
                       <input type="time" aria-label={`${name} opens${i > 0 ? `, time ${i + 1}` : ""}`} value={s.opens} onChange={(e) => set({ opens: e.target.value })} className={inputStyle} />
                       <span className="text-muted">to</span>
                       <input type="time" aria-label={`${name} closes${i > 0 ? `, time ${i + 1}` : ""}`} value={s.closes} onChange={(e) => set({ closes: e.target.value })} className={inputStyle} />
-                      <button type="button" aria-label={`Remove these ${name} hours`} onClick={() => edit(shifts.filter((x) => x.key !== s.key))} className={`${iconButton} hover:text-danger`}>
+                      <button type="button" aria-label={`Remove these ${name} hours`} onClick={() => edit(shifts.filter((x) => x.key !== s.key))} className={`${iconButton} hover:text-danger!`}>
                         <Trash2 size={16} aria-hidden />
                       </button>
                       {o !== null && c !== null && c <= o && (

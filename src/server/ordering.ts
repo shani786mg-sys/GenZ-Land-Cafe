@@ -67,7 +67,7 @@ export async function loadOrdering(tx: Tx = db(), branchSlug?: string) {
   ];
   if (branch?.deliveryEnabled)
     requirements.push(
-      { label: "At least one delivery zone with its charge", done: zoneRows.length > 0 },
+      { label: "At least one delivery area with its charge", done: zoneRows.length > 0 },
       { label: "Cash on Delivery enabled", done: paymentMethods.delivery.length > 0 },
     );
   if (branch?.pickupEnabled)

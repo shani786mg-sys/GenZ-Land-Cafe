@@ -10,7 +10,7 @@ import { formatClock } from "@/lib/admin/dates";
 import { needsAttention, refreshLive, showOrder, useLive } from "@/lib/admin/live";
 import { duration, paymentNames, stageOf, stages } from "@/lib/admin/order-stage";
 import type { StaffOrder } from "@/lib/admin/types";
-import { paymentLabels } from "@/lib/orders";
+import { paymentLabels } from "@/lib/payment";
 import { formatPrice } from "@/lib/pricing";
 import { createStore } from "@/lib/store";
 
@@ -63,16 +63,20 @@ export function LiveOrders() {
   );
 }
 
+/** Someone who only sends orders out starts at the ones waiting for them. */
+const dispatchStages = (["ready", "out", "preparing"] as const).flatMap((id) => stages.filter((s) => s.id === id));
+
 function Board({ orders }: { orders: StaffOrder[] }) {
+  const columns = useCan()("orders.accept") ? stages : dispatchStages;
   return (
     <div className="-mx-4 flex snap-x scroll-px-4 gap-3 overflow-x-auto px-4 pb-4 sm:-mx-6 sm:scroll-px-6 sm:px-6">
-      {stages.map((stage) => {
+      {columns.map((stage) => {
         const list = orders.filter((o) => stageOf(o) === stage.id);
         return (
           <section
             key={stage.id}
             aria-labelledby={`stage-${stage.id}`}
-            className="w-[min(85vw,20rem)] shrink-0 snap-start xl:w-auto xl:min-w-60 xl:flex-1"
+            className="w-[min(85vw,20rem)] shrink-0 snap-start xl:w-auto xl:min-w-54 xl:flex-1"
           >
             <h2
               id={`stage-${stage.id}`}
@@ -154,7 +158,7 @@ function OrderCard({ order }: { order: StaffOrder }) {
 function Table({ orders }: { orders: StaffOrder[] }) {
   if (orders.length === 0) return <Empty>No open orders.</Empty>;
   return (
-    <div className="overflow-x-auto rounded-md border border-border bg-surface">
+    <div className="relative overflow-x-auto rounded-md border border-border bg-surface">
       <table className="w-full min-w-4xl text-left text-sm">
         <thead className="border-b border-border text-muted">
           <tr>

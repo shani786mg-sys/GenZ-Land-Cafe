@@ -199,7 +199,7 @@ export async function getSettings(): Promise<Settings> {
   const where: Record<string, string> = {
     "Opening hours": "/admin/settings#hours",
     "Delivery or pickup switched on": "/admin/delivery",
-    "At least one delivery zone with its charge": "/admin/delivery#areas",
+    "At least one delivery area with its charge": "/admin/delivery#areas",
     "A staff account that can accept orders": "/admin/staff",
   };
   const optional = (label: string, done: boolean, href: string) => ({ label, done, required: false, href });

@@ -12,7 +12,7 @@ import { formatClock, formatDateTime } from "@/lib/admin/dates";
 import { actOnOrder, applyOrder, closeOrder, loadOrder, useLive, useOpenOrder } from "@/lib/admin/live";
 import { paymentNames, statusNames } from "@/lib/admin/order-stage";
 import type { StaffOrder } from "@/lib/admin/types";
-import { paymentLabels } from "@/lib/orders";
+import { paymentLabels } from "@/lib/payment";
 import { formatPrice } from "@/lib/pricing";
 
 /** Everything about one order. Opens over any page of the portal. */

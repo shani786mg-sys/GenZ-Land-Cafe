@@ -6,7 +6,7 @@ import { Empty, Failed, inputStyle, Loading, PageHead, Panel, Segments } from "@
 import { useResource } from "@/lib/admin/client";
 import { daysBefore, formatDay, today } from "@/lib/admin/dates";
 import type { Report } from "@/lib/admin/types";
-import { paymentLabels } from "@/lib/orders";
+import { paymentLabels } from "@/lib/payment";
 import { formatPrice } from "@/lib/pricing";
 import type { PaymentMethodId } from "@/lib/types";
 

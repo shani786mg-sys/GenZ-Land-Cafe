@@ -8,7 +8,7 @@ import { site } from "@/config/site";
 import { formatDateTime } from "@/lib/admin/dates";
 import { paymentNames, statusNames } from "@/lib/admin/order-stage";
 import type { StaffOrder } from "@/lib/admin/types";
-import { paymentLabels } from "@/lib/orders";
+import { paymentLabels } from "@/lib/payment";
 import { formatPrice } from "@/lib/pricing";
 import { ApiError } from "@/server/http";
 import { getStaffOrder } from "@/server/orders";

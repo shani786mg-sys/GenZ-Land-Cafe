@@ -128,7 +128,7 @@ export function PhotoUpload<T>({
                   if (window.confirm(`Remove the photo of ${name}? Customers will see an illustration instead.`))
                     void send({ method: "DELETE" }, `Photo removed from ${name}.`);
                 }}
-                className={button("quiet", "sm", "text-danger")}
+                className={button("dangerQuiet", "sm")}
               >
                 Remove
               </button>

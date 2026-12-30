@@ -12,7 +12,8 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   if (admin) redirect(homeFor(admin.role));
   const { next } = await searchParams;
   // Only our own pages, so a link can't send someone elsewhere after signing in.
-  const target = typeof next === "string" && /^\/admin(\/[a-z-]+)*$/.test(next) ? next : "/admin";
+  // Otherwise back here, which sends each role to where it starts.
+  const target = typeof next === "string" && /^\/admin(\/[a-z-]+)*$/.test(next) ? next : "/admin/login";
   return (
     <AuthCard title="Staff sign in">
       <LoginForm next={target} />
