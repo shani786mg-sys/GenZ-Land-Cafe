@@ -1,12 +1,15 @@
 import type { Metadata } from "next";
-import { StatusPage } from "@/components/ui/status-page";
+import { SiteShell } from "@/components/layout/site-shell";
+import { NotFoundMessage } from "@/components/ui/not-found-message";
 
 export const metadata: Metadata = { title: "Page not found" };
+export const revalidate = 60;
 
+/** For addresses that match no page at all, which skip the customer layout. */
 export default function NotFound() {
   return (
-    <StatusPage title="That page isn't on the menu">
-      <p>The link may be old or mistyped.</p>
-    </StatusPage>
+    <SiteShell>
+      <NotFoundMessage />
+    </SiteShell>
   );
 }

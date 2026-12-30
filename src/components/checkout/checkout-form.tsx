@@ -84,9 +84,13 @@ export function CheckoutForm() {
   const payment = methods.find((m) => m === chosenPayment) ?? methods[0];
   // Choosing an area is a form field here, so it isn't repeated as a problem.
   const blocks = (ordering.live ? (quote?.blocks ?? []) : []).filter((b) => b.code !== "ZONE_REQUIRED");
+  // The café writes its own message when it pauses, as opposed to before launch.
+  const paused = !ordering.live && ordering.pauseMessage !== null;
   const closed = ordering.live
     ? blocks.map((b) => closedLabels[b.code]).find(Boolean)
-    : closedLabels.ORDERING_OFF;
+    : paused
+      ? "Online ordering is paused"
+      : closedLabels.ORDERING_OFF;
 
   const all: CheckoutFields = { ...fields, area: usesZones ? (zone?.id ?? "") : area };
   const errors: CheckoutErrors = validateCheckout(all, mode, usesZones);
@@ -222,7 +226,9 @@ export function CheckoutForm() {
       <div className="space-y-10">
         {!ordering.live && (
           <div className="rounded-md border border-primary p-5">
-            <h2 className="text-lg font-bold">Online ordering isn&apos;t open yet</h2>
+            <h2 className="text-lg font-bold">
+              {paused ? "Online ordering is paused" : "Online ordering isn't open yet"}
+            </h2>
             <p className="mt-1 text-muted">
               {ordering.pauseMessage ??
                 "You can't place an order on this page for now. Your cart is saved on this device. To order today, call the café."}

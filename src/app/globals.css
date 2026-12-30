@@ -193,6 +193,55 @@
   }
 }
 
+/* Staff portal menus. The browser closes them on Escape or an outside tap. */
+.admin-popover {
+  inset: auto 0.75rem auto auto;
+  top: 4.25rem;
+  max-width: calc(100vw - 1.5rem);
+  color: var(--color-foreground);
+  background: var(--color-surface);
+  border: 1px solid var(--color-control);
+  border-radius: var(--radius-md);
+}
+
+/* Receipts and kitchen tickets: black on white, 72 mm of print on 80 mm paper */
+.print-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 2rem 1rem;
+}
+.paper {
+  width: 80mm;
+  padding: 3mm 4mm;
+  color: #000;
+  background: #fff;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.paper hr {
+  margin: 2.5mm 0;
+  border: 0;
+  border-top: 1px dashed #000;
+}
+@media print {
+  html:has(.print-page),
+  .print-page {
+    background: #fff;
+  }
+  body:has(.print-page) {
+    display: block;
+    min-height: 0;
+    background: #fff;
+  }
+  .print-page {
+    display: block;
+    padding: 0;
+  }
+}
+
 /* ---------- Motion ----------
    Transforms and opacity only. Everything is declared inside no-preference, so
    reduced motion gets the finished state with no overrides needed. */
@@ -519,6 +568,11 @@
     animation-play-state: paused !important;
   }
 
+  /* A new order draws the eye three times, then stays highlighted */
+  .order-fresh {
+    animation: order-fresh 900ms ease-out 3;
+  }
+
   .rise {
     animation: rise 520ms var(--ease-out) backwards;
     animation-delay: calc(var(--i, 0) * 45ms);
@@ -597,6 +651,14 @@
 @keyframes hero-progress {
   from {
     transform: scaleX(0);
+  }
+}
+@keyframes order-fresh {
+  from {
+    box-shadow: 0 0 0 0 rgb(254 196 11 / 0.7);
+  }
+  to {
+    box-shadow: 0 0 0 12px rgb(254 196 11 / 0);
   }
 }
 @keyframes rise {

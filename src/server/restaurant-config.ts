@@ -64,8 +64,8 @@ const zones = z
         .array(z.strictObject({ from: rupees, fee: rupees }))
         .min(1, "Add a delivery charge.")
         .max(10)
-        .refine((c) => c.some((x) => x.from === 0), "needs a charge that starts from Rs 0")
-        .refine((c) => new Set(c.map((x) => x.from)).size === c.length, "has two charges for the same amount"),
+        .refine((c) => c.some((x) => x.from === 0), "Every area needs a charge that starts from Rs 0.")
+        .refine((c) => new Set(c.map((x) => x.from)).size === c.length, "An area has two charges for the same order amount."),
     }),
   )
   .max(100)

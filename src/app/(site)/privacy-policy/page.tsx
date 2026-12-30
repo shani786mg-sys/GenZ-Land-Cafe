@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { LegalPage } from "@/components/ui/legal-page";
 import { site } from "@/config/site";
 import { pageMetadata } from "@/lib/metadata";
+import { getPolicies } from "@/server/restaurant-config";
 
 export const metadata: Metadata = pageMetadata({
   title: "Privacy Policy",
@@ -10,7 +11,8 @@ export const metadata: Metadata = pageMetadata({
 });
 
 /** Describes what the site does today. Update it with any new use of personal details. */
-export default function PrivacyPolicyPage() {
+export default async function PrivacyPolicyPage() {
+  const { retentionDays } = await getPolicies();
   return (
     <LegalPage
       title="Privacy Policy"
@@ -27,6 +29,9 @@ export default function PrivacyPolicyPage() {
           heading: "When you place an order",
           body: [
             "The café receives your name, mobile number, order, notes and, for delivery, your address. They are used to prepare your order, bring it to you and contact you about it, and are kept as part of the café's order records.",
+            ...(retentionDays
+              ? [`Your name, number, address and notes are removed from finished orders after ${retentionDays} days. The items and amounts are kept.`]
+              : []),
             "Only café staff whose job needs them can see your name, number and address. The tracking page never shows them.",
             "This website never asks for or stores card details.",
             "Nothing you type at checkout is sent until you press Place order.",

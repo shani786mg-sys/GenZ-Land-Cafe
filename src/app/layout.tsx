@@ -1,13 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Barlow_Condensed, Manrope } from "next/font/google";
 import type { ReactNode } from "react";
-import { CatalogProvider } from "@/components/catalog-provider";
-import { MobileCartBar } from "@/components/cart/mobile-cart-bar";
-import { Overlays } from "@/components/layout/overlays";
-import { SiteFooter } from "@/components/layout/site-footer";
-import { SiteHeader } from "@/components/layout/site-header";
 import { site } from "@/config/site";
-import { getStorefront } from "@/server/menu";
 import "./globals.css";
 
 const barlow = Barlow_Condensed({
@@ -30,11 +24,8 @@ export const viewport: Viewport = {
   colorScheme: "dark",
 };
 
-/** Pages are rebuilt in the background at most once a minute. Checkout reads live data. */
-export const revalidate = 60;
-
-export default async function RootLayout({ children }: { children: ReactNode }) {
-  const storefront = await getStorefront();
+/** Shared by the customer site and the staff portal, which add their own layouts. */
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${barlow.variable} ${manrope.variable}`} data-scroll-behavior="smooth">
       <body className="flex min-h-svh flex-col">
@@ -44,15 +35,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         >
           Skip to content
         </a>
-        <CatalogProvider data={storefront}>
-        <SiteHeader />
-        <main id="main" className="flex-1">
-          {children}
-        </main>
-        <SiteFooter />
-        <MobileCartBar />
-        <Overlays />
-        </CatalogProvider>
+        {children}
       </body>
     </html>
   );

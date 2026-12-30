@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { LegalPage } from "@/components/ui/legal-page";
 import { site } from "@/config/site";
 import { pageMetadata } from "@/lib/metadata";
+import { getPolicies } from "@/server/restaurant-config";
 
 export const metadata: Metadata = pageMetadata({
   title: "Terms and Conditions",
@@ -9,8 +10,16 @@ export const metadata: Metadata = pageMetadata({
   path: "/terms",
 });
 
-/** Cancellation, refund and delivery terms are missing until the café approves them. */
-export default function TermsPage() {
+const paragraphs = (text: string) => text.split("\n").filter((line) => line.trim() !== "");
+
+/** Cancellation and refund terms appear once the café has saved them in the portal. */
+export default async function TermsPage() {
+  const { cancellationPolicy, refundPolicy } = await getPolicies();
+  const missing = [
+    !cancellationPolicy && "cancellations",
+    !refundPolicy && "refunds",
+    "delivery",
+  ].filter((m) => typeof m === "string");
   return (
     <LegalPage
       title="Terms and Conditions"
@@ -40,10 +49,14 @@ export default function TermsPage() {
             "This website does not list allergens. If you have an allergy or dietary requirement, speak to the café before you order.",
           ],
         },
+        ...(cancellationPolicy ? [{ heading: "Cancellations", body: paragraphs(cancellationPolicy) }] : []),
+        ...(refundPolicy ? [{ heading: "Refunds", body: paragraphs(refundPolicy) }] : []),
         {
-          heading: "Cancellations, refunds and delivery",
+          heading: missing.length === 3 ? "Cancellations, refunds and delivery" : "Not published yet",
           body: [
-            "The café has not published terms for these yet. Call before you order if you need to know."
+            missing.length === 3
+              ? "The café has not published terms for these yet. Call before you order if you need to know."
+              : `The café has not published terms for ${missing.join(" or ")} yet. Call before you order if you need to know.`,
           ],
         },
         {
