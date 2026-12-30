@@ -70,12 +70,18 @@ enum DiscountType {
 
 /// One row (id = 1). Ordering is off until an authorized person turns it on.
 model RestaurantSettings {
-  id              Int      @id @default(1)
-  orderingEnabled Boolean  @default(false) @map("ordering_enabled")
+  id                 Int       @id @default(1)
+  orderingEnabled    Boolean   @default(false) @map("ordering_enabled")
   /// Shown to customers while ordering is off after launch, e.g. "Closed for Eid"
-  pauseMessage    String?  @map("pause_message")
-  currency        String   @default("PKR") @db.Char(3)
-  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  pauseMessage       String?   @map("pause_message")
+  currency           String    @default("PKR") @db.Char(3)
+  /// Shown on the terms page. null: the café has not published one.
+  cancellationPolicy String?   @map("cancellation_policy")
+  refundPolicy       String?   @map("refund_policy")
+  /// Days after which finished orders lose their customer details. null: kept.
+  retentionDays      Int?      @map("retention_days")
+  retentionRanAt     DateTime? @map("retention_ran_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("restaurant_settings")
 }
@@ -93,6 +99,9 @@ model Branch {
   active             Boolean  @default(true)
   deliveryEnabled    Boolean  @default(false) @map("delivery_enabled")
   pickupEnabled      Boolean  @default(false) @map("pickup_enabled")
+  /// Short stops, such as a rider shortage. Separate from what the café offers.
+  deliveryPaused     Boolean  @default(false) @map("delivery_paused")
+  pickupPaused       Boolean  @default(false) @map("pickup_paused")
   /// null: not confirmed, so no time is promised
   preparationMinutes Int?     @map("preparation_minutes")
   createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -305,6 +314,23 @@ model Deal {
   @@map("deals")
 }
 
+/// Uploaded photos, re-encoded and served from /media/<id>.webp. Kept in the
+/// database so they survive redeploys on any host and are part of its backups.
+model MediaAsset {
+  /// Hash of the contents, so a URL never changes meaning
+  id           String   @id
+  bytes        Bytes
+  width        Int
+  height       Int
+  uploadedById String?  @map("uploaded_by_id")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  uploadedBy AdminUser? @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([uploadedById])
+  @@map("media_assets")
+}
+
 // ---------- Customers ----------
 
 /// Created from guest orders and keyed by mobile number. The number is not
@@ -370,16 +396,26 @@ model Order {
   idempotencyKey   String      @unique @map("idempotency_key") @db.Uuid
   requestHash      String      @map("request_hash") @db.Char(64)
   placedAt         DateTime    @default(now()) @map("placed_at") @db.Timestamptz(3)
+  /// Someone who can accept orders has seen it
+  acknowledgedAt   DateTime?   @map("acknowledged_at") @db.Timestamptz(3)
+  acknowledgedById String?     @map("acknowledged_by_id")
+  /// The kitchen has finished. Deliveries stay PREPARING until they leave.
+  readyAt          DateTime?   @map("ready_at") @db.Timestamptz(3)
+  /// Customer details were removed under the retention setting
+  anonymizedAt     DateTime?   @map("anonymized_at") @db.Timestamptz(3)
   updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  branch     Branch               @relation(fields: [branchId], references: [id], onDelete: Restrict)
-  customer   Customer             @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  zone       DeliveryZone?        @relation(fields: [deliveryZoneId], references: [id], onDelete: SetNull)
-  items      OrderItem[]
-  history    OrderStatusHistory[]
-  payments   Payment[]
-  redemption PromoRedemption?
+  branch         Branch               @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  customer       Customer             @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  zone           DeliveryZone?        @relation(fields: [deliveryZoneId], references: [id], onDelete: SetNull)
+  items          OrderItem[]
+  history        OrderStatusHistory[]
+  payments       Payment[]
+  redemption     PromoRedemption?
+  acknowledgedBy AdminUser?           @relation(fields: [acknowledgedById], references: [id], onDelete: SetNull)
 
+  @@index([placedAt])
+  @@index([acknowledgedById])
   @@index([status, placedAt])
   @@index([branchId, placedAt])
   @@index([customerId, placedAt])
@@ -446,6 +482,7 @@ model OrderStatusHistory {
   changedBy AdminUser? @relation(fields: [changedById], references: [id], onDelete: Restrict)
 
   @@index([orderId, createdAt])
+  @@index([toStatus, createdAt])
   @@index([changedById])
   @@map("order_status_history")
 }
@@ -562,6 +599,8 @@ model AdminUser {
   accounts      AdminAccount[]
   statusChanges OrderStatusHistory[]
   activity      ActivityLog[]
+  acknowledged  Order[]
+  uploads       MediaAsset[]
 
   @@index([roleKey])
   @@map("admin_users")

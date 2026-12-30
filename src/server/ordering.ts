@@ -36,6 +36,8 @@ export async function loadOrdering(tx: Tx = db(), branchSlug?: string) {
   const orderStaff = await tx.adminUser.count({
       where: {
         active: true,
+        // An invited person who hasn't chosen a password can't sign in yet.
+        accounts: { some: { password: { not: null } } },
         role: { permissions: { some: { permissionKey: "orders.accept" } } },
       },
     });
@@ -53,19 +55,25 @@ export async function loadOrdering(tx: Tx = db(), branchSlug?: string) {
   // A zone without a charge from Rs 0 is unfinished, so it is never offered.
   const zoneRows = (branch?.zones ?? []).filter((z) => z.charges[0]?.minSubtotalMinor === 0);
   const delivery =
-    !!branch?.deliveryEnabled && zoneRows.length > 0 && paymentMethods.delivery.length > 0;
-  const pickup = !!branch?.pickupEnabled && paymentMethods.pickup.length > 0;
+    !!branch?.deliveryEnabled && !branch.deliveryPaused && zoneRows.length > 0 && paymentMethods.delivery.length > 0;
+  const pickup =
+    !!branch?.pickupEnabled && !branch.pickupPaused && paymentMethods.pickup.length > 0;
 
-  /** What still has to be set up. Ordering cannot be switched on until it is empty. */
-  const missing = [
-    !branch && "An active branch",
-    hours.length === 0 && "Opening hours",
-    !branch?.deliveryEnabled && !branch?.pickupEnabled && "Delivery or pickup switched on",
-    !!branch?.deliveryEnabled && zoneRows.length === 0 && "At least one delivery zone with its charge",
-    !!branch?.deliveryEnabled && paymentMethods.delivery.length === 0 && "Cash on Delivery enabled",
-    !!branch?.pickupEnabled && paymentMethods.pickup.length === 0 && "Cash at Pickup enabled",
-    orderStaff === 0 && "A staff account that can accept orders",
-  ].filter((m): m is string => typeof m === "string");
+  /** Everything ordering depends on. It cannot be switched on until all are done. */
+  const requirements: { label: string; done: boolean }[] = [
+    { label: "An active branch", done: !!branch },
+    { label: "Opening hours", done: hours.length > 0 },
+    { label: "Delivery or pickup switched on", done: !!branch?.deliveryEnabled || !!branch?.pickupEnabled },
+  ];
+  if (branch?.deliveryEnabled)
+    requirements.push(
+      { label: "At least one delivery zone with its charge", done: zoneRows.length > 0 },
+      { label: "Cash on Delivery enabled", done: paymentMethods.delivery.length > 0 },
+    );
+  if (branch?.pickupEnabled)
+    requirements.push({ label: "Cash at Pickup enabled", done: paymentMethods.pickup.length > 0 });
+  requirements.push({ label: "A staff account that can accept orders", done: orderStaff > 0 });
+  const missing = requirements.filter((r) => !r.done).map((r) => r.label);
 
   const info: OrderingInfo = {
     live: !!settings?.orderingEnabled && missing.length === 0,
@@ -83,7 +91,7 @@ export async function loadOrdering(tx: Tx = db(), branchSlug?: string) {
     })),
     paymentMethods,
   };
-  return { info, missing, branch, zoneRows, enabled: !!settings?.orderingEnabled };
+  return { info, requirements, missing, branch, zoneRows, enabled: !!settings?.orderingEnabled };
 }
 
 export type OrderingState = Awaited<ReturnType<typeof loadOrdering>>;

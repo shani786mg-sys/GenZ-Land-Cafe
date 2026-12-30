@@ -7,6 +7,8 @@ import type {
   PaymentStatus,
   TrackedOrder,
 } from "@/lib/types";
+import type { StaffOrder } from "@/lib/admin/types";
+import { dayStart, nextDay } from "@/lib/admin/dates";
 import type { Admin } from "@/server/authorize";
 import { db, type Tx } from "@/server/db";
 import { env } from "@/server/env";
@@ -256,6 +258,12 @@ const orderInclude = {
 } satisfies Prisma.OrderInclude;
 type OrderRow = Prisma.OrderGetPayload<{ include: typeof orderInclude }>;
 
+const staffInclude = {
+  ...orderInclude,
+  history: { orderBy: { createdAt: "asc" }, include: { changedBy: { select: { name: true } } } },
+} satisfies Prisma.OrderInclude;
+type StaffRow = Prisma.OrderGetPayload<{ include: typeof staffInclude }>;
+
 const itemDetail = (item: OrderRow["items"][number]): string | null =>
   [
     // "Strawberry" is both a chiller and a shake.
@@ -311,17 +319,55 @@ export async function trackByPhone(reference: string, phone: string) {
 
 // ---------- Staff ----------
 
-export async function listOrders(
-  admin: Admin,
-  filter: { status?: OrderStatus; cursor?: string; limit: number },
-) {
+/** Roles that can't see amounts only cook, so they only get orders to cook. */
+const COOKING: OrderStatus[] = ["ACCEPTED", "PREPARING"];
+const OPEN: OrderStatus[] = ["RECEIVED", ...COOKING, "READY_FOR_PICKUP", "OUT_FOR_DELIVERY"];
+
+const visible = (admin: Admin, wanted?: OrderStatus[]): OrderStatus[] | undefined =>
+  admin.permissions.has("orders.amounts")
+    ? wanted
+    : COOKING.filter((s) => !wanted || wanted.includes(s));
+
+export interface OrderFilter {
+  status?: OrderStatus;
+  mode?: FulfilmentMode;
+  /** Calendar days in Lahore, inclusive */
+  from?: string;
+  to?: string;
+  /** A reference, or a name or number for staff who may see customers */
+  q?: string;
+  cursor?: string;
+  limit: number;
+}
+
+function matching(admin: Admin, q: string | undefined): Prisma.OrderWhereInput {
+  if (!q) return {};
+  const or: Prisma.OrderWhereInput[] = [{ reference: { contains: q.toUpperCase() } }];
+  if (admin.permissions.has("customers.read")) {
+    // Numbers are stored as +923001234567 but typed as 0300 1234567.
+    const digits = q.replace(/\D/g, "").replace(/^(0092|92|0)/, "");
+    if (digits.length >= 4) or.push({ customerPhone: { contains: digits } });
+    if (/\p{L}{2}/u.test(q)) or.push({ customerName: { contains: q, mode: "insensitive" } });
+  }
+  return { OR: or };
+}
+
+export async function listOrders(admin: Admin, filter: OrderFilter) {
   const rows = await db().order.findMany({
-    where: { status: filter.status },
+    where: {
+      status: { in: visible(admin, filter.status && [filter.status]) },
+      fulfilment: filter.mode && (filter.mode === "pickup" ? "PICKUP" : "DELIVERY"),
+      placedAt: {
+        gte: filter.from ? dayStart(filter.from) : undefined,
+        lt: filter.to ? dayStart(nextDay(filter.to)) : undefined,
+      },
+      ...matching(admin, filter.q),
+    },
     // uuid v7 ids are time-ordered, so they double as the cursor
     orderBy: { id: "desc" },
     take: filter.limit + 1,
     ...(filter.cursor && { cursor: { id: filter.cursor }, skip: 1 }),
-    include: orderInclude,
+    include: staffInclude,
   });
   const page = rows.slice(0, filter.limit);
   return {
@@ -330,34 +376,60 @@ export async function listOrders(
   };
 }
 
-/** Kitchen staff get the food, not the customer's details. */
-function toStaffOrder(order: OrderRow, admin: Admin) {
-  const tracked = toTracked(order);
+/** Every unfinished order, longest wait first. */
+export async function listOpenOrders(admin: Admin): Promise<StaffOrder[]> {
+  const rows = await db().order.findMany({
+    where: { status: { in: visible(admin, OPEN) } },
+    orderBy: { placedAt: "asc" },
+    take: 300,
+    include: staffInclude,
+  });
+  return rows.map((o) => toStaffOrder(o, admin));
+}
+
+/** Kitchen staff get the food, not the money or the customer's details. */
+function toStaffOrder(order: StaffRow, admin: Admin): StaffOrder {
+  const { items, totals, payment, ...tracked } = toTracked(order);
+  const amounts = admin.permissions.has("orders.amounts");
+  const customers = admin.permissions.has("customers.read");
+  // Delivery notes often repeat the address.
+  const showNote = tracked.mode === "pickup" || customers;
   return {
     id: order.id,
     ...tracked,
-    // Delivery notes often repeat the address.
-    instructions:
-      tracked.mode === "pickup" || admin.permissions.has("customers.read")
-        ? order.instructions
-        : null,
+    items: items.map((i) => ({ ...i, lineTotal: amounts ? i.lineTotal : null })),
+    totals: amounts ? totals : null,
+    payment: amounts ? payment : null,
+    history: order.history.map((h) => ({
+      status: h.toStatus,
+      at: h.createdAt.toISOString(),
+      by: h.changedBy?.name ?? null,
+      note: customers ? h.note : null,
+    })),
+    instructions: showNote ? order.instructions : null,
+    hiddenNote: !showNote && order.instructions !== null,
+    acknowledged: order.acknowledgedAt !== null,
+    readyAt: order.readyAt?.toISOString() ?? null,
+    canMarkReady:
+      order.status === "PREPARING" && !order.readyAt && admin.permissions.has("orders.prepare"),
     nextStatuses: nextStatuses(order.status, tracked.mode).filter((to) => {
       const needed = permissionFor(order.status, to, tracked.mode);
       return needed !== null && admin.permissions.has(needed);
     }),
-    customer: admin.permissions.has("customers.read")
+    customer: customers
       ? {
           name: order.customerName,
           phone: order.customerPhone,
           address: order.addressLine,
           addressDetails: order.addressDetails,
+          removed: order.anonymizedAt !== null,
         }
       : null,
   };
 }
 
-export async function getStaffOrder(admin: Admin, id: string) {
-  const order = await db().order.findUnique({ where: { id }, include: orderInclude });
+export async function getStaffOrder(admin: Admin, id: string): Promise<StaffOrder> {
+  const order = await db().order.findUnique({ where: { id }, include: staffInclude });
   if (!order) throw notFound("That order");
   return toStaffOrder(order, admin);
 }
@@ -400,7 +472,13 @@ export async function changeOrderStatus(
     // Only one of two simultaneous updates can match the old status.
     const { count } = await tx.order.updateMany({
       where: { id, status: order.status },
-      data: { status: change.status },
+      data: {
+        status: change.status,
+        ...(change.status === "READY_FOR_PICKUP" && { readyAt: new Date() }),
+        // Answering an order also counts as having seen it.
+        ...(order.status === "RECEIVED" &&
+          !order.acknowledgedAt && { acknowledgedAt: new Date(), acknowledgedById: admin.id }),
+      },
     });
     if (count === 0)
       throw new ApiError(409, "STATUS_CONFLICT", "Someone else already updated this order.");
@@ -422,6 +500,38 @@ export async function changeOrderStatus(
       });
     }
     await log(tx, admin, "order.status", id, { from: order.status, to: change.status });
+  });
+  return getStaffOrder(admin, id);
+}
+
+/**
+ * The kitchen is done. A pickup moves on to READY_FOR_PICKUP. A delivery stays
+ * PREPARING for the customer until it leaves, and is flagged ready for dispatch.
+ */
+export async function markReady(admin: Admin, id: string) {
+  const order = await db().order.findUnique({ where: { id } });
+  if (!order) throw notFound("That order");
+  if (order.fulfilment === "PICKUP")
+    return changeOrderStatus(admin, id, { status: "READY_FOR_PICKUP", expectedStatus: "PREPARING" });
+  await db().$transaction(async (tx) => {
+    const { count } = await tx.order.updateMany({
+      where: { id, status: "PREPARING", readyAt: null },
+      data: { readyAt: new Date() },
+    });
+    if (count === 0)
+      throw new ApiError(409, "STATUS_CONFLICT", "Someone else already updated this order.", {
+        status: order.status,
+      });
+    await log(tx, admin, "order.ready", id, {});
+  });
+  return getStaffOrder(admin, id);
+}
+
+/** Stops the new-order alert for everyone. The first person to open it counts. */
+export async function acknowledgeOrder(admin: Admin, id: string) {
+  await db().order.updateMany({
+    where: { id, acknowledgedAt: null },
+    data: { acknowledgedAt: new Date(), acknowledgedById: admin.id },
   });
   return getStaffOrder(admin, id);
 }

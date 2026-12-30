@@ -6,8 +6,9 @@ import { db } from "@/server/db";
 import { env } from "@/server/env";
 
 /**
- * Staff sign-in. There is no public sign-up: accounts are created with
- * `npm run admin:create`. Passwords are hashed with scrypt.
+ * Staff sign-in. There is no public sign-up: the first account comes from
+ * `npm run admin:create` and a Super Admin adds the rest. Passwords are hashed
+ * with scrypt.
  */
 const create = () =>
   betterAuth({
@@ -43,7 +44,10 @@ const create = () =>
       modelName: "authRateLimit",
       window: 60,
       max: 60,
-      customRules: { "/sign-in/email": { window: 300, max: 5 } },
+      customRules: {
+        "/sign-in/email": { window: 300, max: 5 },
+        "/change-password": { window: 300, max: 5 },
+      },
     },
     advanced: {
       cookiePrefix: "genz-staff",

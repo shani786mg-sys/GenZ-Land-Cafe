@@ -1,6 +1,7 @@
 /** The single definition of who may do what. The seed copies it to the database. */
 export const permissions = {
   "orders.read": "See orders",
+  "orders.amounts": "See order totals and payments",
   "customers.read": "See customer names, numbers and addresses",
   "orders.accept": "Accept or reject new orders",
   "orders.prepare": "Mark orders as preparing or ready",
@@ -9,7 +10,10 @@ export const permissions = {
   "orders.cancel": "Cancel accepted orders",
   "payments.update": "Record payments and refunds",
   "menu.availability": "Mark items sold out or available",
+  "menu.manage": "Edit names, prices, photos and categories",
   "ordering.manage": "Turn online ordering on or off",
+  "settings.manage": "Edit hours, delivery areas and policies",
+  "reports.read": "See sales and reports",
   "staff.manage": "Manage staff accounts",
 } as const;
 
@@ -27,6 +31,7 @@ export const roles = {
     name: "Order Manager",
     permissions: [
       "orders.read",
+      "orders.amounts",
       "customers.read",
       "orders.accept",
       "orders.prepare",
@@ -43,7 +48,7 @@ export const roles = {
   },
   DELIVERY_MANAGER: {
     name: "Delivery Manager",
-    permissions: ["orders.read", "customers.read", "orders.dispatch", "orders.complete"],
+    permissions: ["orders.read", "orders.amounts", "customers.read", "orders.dispatch", "orders.complete"],
   },
 } satisfies Record<string, { name: string; permissions: PermissionKey[] }>;
 

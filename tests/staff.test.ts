@@ -31,8 +31,8 @@ beforeEach(async () => {
 });
 
 const patch = (headers: Session | undefined, body: unknown) => request("/", { method: "PATCH", headers, body });
-const move = async (who: RoleKey, expectedStatus: OrderStatus, status: OrderStatus) =>
-  read(await setStatus(patch(staff[who], { status, expectedStatus }), params({ id })));
+const move = async (who: RoleKey, expectedStatus: OrderStatus, status: OrderStatus, note = "Kitchen closed early") =>
+  read(await setStatus(patch(staff[who], { status, expectedStatus, note }), params({ id })));
 
 describe("access", () => {
   it("refuses every staff endpoint without a session", async () => {

@@ -16,7 +16,7 @@ export const productInclude = {
 
 export type ProductRow = Prisma.ProductGetPayload<{ include: typeof productInclude }>;
 
-const orderable = (row: ProductRow): boolean =>
+export const orderable = (row: ProductRow): boolean =>
   row.available &&
   row.category.active &&
   (row.variants.length > 0 ? row.variants.some((v) => v.available) : row.priceMinor !== null) &&
