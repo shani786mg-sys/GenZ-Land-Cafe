@@ -266,9 +266,14 @@ paths:
       tags: [Staff]
       security: [{ staffSession: [] }]
       summary: Orders, newest first
-      description: Needs `orders.read`. `customer` is null without `customers.read`.
+      description: |
+        Needs `orders.read`. `customer` is null without `customers.read`. Without `orders.amounts` (kitchen) only
+        ACCEPTED and PREPARING orders are listed, and `totals`, `payment` and line totals are null.
       parameters:
         - { name: status, in: query, schema: { $ref: "#/components/schemas/OrderStatus" } }
+        - { name: mode, in: query, schema: { $ref: "#/components/schemas/Mode" } }
+        - { name: from, in: query, description: First day placed (Lahore), schema: { type: string, format: date } }
+        - { name: to, in: query, description: Last day placed (Lahore), schema: { type: string, format: date } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 30 } }
         - { name: cursor, in: query, description: "`nextCursor` from the previous page", schema: { type: string, format: uuid } }
       responses:
@@ -298,7 +303,9 @@ paths:
         | PREPARING | READY_FOR_PICKUP (pickup) | orders.prepare |
         | PREPARING | OUT_FOR_DELIVERY (delivery) | orders.dispatch |
         | READY_FOR_PICKUP, OUT_FOR_DELIVERY | COMPLETED | orders.complete |
-        | Any unfinished status | CANCELLED | orders.cancel |
+        | Any accepted, unfinished status | CANCELLED | orders.cancel |
+
+        REJECTED and CANCELLED need a `note` of 3 characters or more. It is for staff only and permanent.
       requestBody:
         required: true
         content:
@@ -313,9 +320,69 @@ paths:
       responses:
         "200": { description: Updated order }
         "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
         "409":
           description: "`INVALID_TRANSITION`, or `STATUS_CONFLICT` if someone else moved it first"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  /admin/orders/live:
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Open orders and the ordering state, for the live screens
+      description: |
+        Needs `orders.read`. Asked every 5 seconds.
+        Also removes customer details that are past the retention limit, about once a day.
+      responses:
+        "200": { description: "`{ orders, now, ordering, preparationMinutes }`" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/orders/search:
+    post:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Search orders by reference, name or number
+      description: Needs `orders.read`. A POST, so names and numbers never reach a URL. Takes the same filters as `GET /admin/orders`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                q: { type: string, maxLength: 80 }
+                status: { $ref: "#/components/schemas/OrderStatus" }
+                mode: { $ref: "#/components/schemas/Mode" }
+                from: { type: string, format: date }
+                to: { type: string, format: date }
+                cursor: { type: string, format: uuid }
+                limit: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        "200": { description: "`{ orders, nextCursor }`" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/orders/{id}/ready:
+    parameters: [{ $ref: "#/components/parameters/OrderId" }]
+    post:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Mark food as ready
+      description: Needs `orders.prepare`. A pickup moves to READY_FOR_PICKUP. A delivery stays PREPARING with `readyAt` set, until it is dispatched.
+      responses:
+        "200": { description: "Updated order" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /admin/orders/{id}/acknowledge:
+    parameters: [{ $ref: "#/components/parameters/OrderId" }]
+    post:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Note that someone has seen a new order
+      description: Needs `orders.accept`. Stops the alert for every member of staff. Safe to repeat.
+      responses:
+        "200": { description: "Updated order" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /admin/orders/{id}/payment:
     parameters: [{ $ref: "#/components/parameters/OrderId" }]
     patch:
@@ -362,25 +429,297 @@ paths:
       security: [{ staffSession: [] }]
       summary: Whether ordering is live and what is still missing
       responses:
-        "200": { description: "`{ enabled, live, missing, pauseMessage }`" }
+        "200": { description: "`{ enabled, live, missing, pauseMessage, offersDelivery, offersPickup, deliveryPaused, pickupPaused, openNow }`" }
     patch:
       tags: [Staff]
       security: [{ staffSession: [] }]
-      summary: Turn online ordering on or off
-      description: Needs `ordering.manage`. Turning it on answers `409 NOT_READY` until everything is set up.
+      summary: Open or stop ordering, or pause delivery or pickup
+      description: Needs `ordering.manage`. Parts left out stay as they are. Turning it on answers `409 NOT_READY` until everything is set up.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [enabled]
+              minProperties: 1
               properties:
                 enabled: { type: boolean }
+                deliveryPaused: { type: boolean }
+                pickupPaused: { type: boolean }
                 pauseMessage: { type: [string, "null"], maxLength: 160 }
       responses:
         "200": { description: New state }
         "409": { $ref: "#/components/responses/Error" }
+  /admin/overview:
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Open orders by stage and today's completed sales
+      description: Needs `orders.amounts`. Open order amounts are kept apart from completed sales.
+      responses:
+        "200": { description: "Live figures" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/reports:
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Sales and orders for a range of days
+      description: Needs `reports.read`. A sale counts on the Lahore day the order was completed. A year at most.
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+      responses:
+        "200": { description: "Report" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/menu:
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: The whole menu for staff, including hidden and sold-out items
+      description: Needs `menu.availability`.
+      responses:
+        "200": { description: "`{ categories, products }`" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /admin/products/{id}:
+    parameters: [{ $ref: "#/components/parameters/ProductId" }]
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Change a name, description, price or featured mark
+      description: Needs `menu.manage`. Orders already placed keep their prices.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 2, maxLength: 80 }
+                description: { type: [string, "null"], maxLength: 300 }
+                featured: { type: boolean }
+                price: { type: integer, minimum: 100, multipleOf: 100, description: Only for items without variants }
+                variants: { type: array, items: { type: object, required: [id, price], properties: { id: { type: string }, price: { type: integer, minimum: 100, multipleOf: 100 } } } }
+      responses:
+        "200": { description: "Updated product" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/products/{id}/image:
+    parameters: [{ $ref: "#/components/parameters/ProductId" }]
+    put:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Add or replace the photo
+      description: Needs `menu.manage`. Stored in the database as WebP, never cropped.
+      requestBody:
+        required: true
+        description: The image file itself, 4 MB at most and 400 pixels or more on each side
+        content:
+          image/jpeg: {}
+          image/png: {}
+          image/webp: {}
+          image/avif: {}
+      responses:
+        "200": { description: "Updated product" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Remove the photo
+      description: Needs `menu.manage`.
+      responses:
+        "200": { description: "Updated product" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/categories/order:
+    put:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Set the order categories appear in
+      description: Needs `menu.manage`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slugs]
+              properties:
+                slugs: { type: array, items: { type: string } }
+      responses:
+        "200": { description: "The whole menu" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/categories/{slug}:
+    parameters: [{ $ref: "#/components/parameters/CategorySlug" }]
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Rename, hide or show a category
+      description: Needs `menu.manage`. Hiding a category also stops its items being ordered.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 2, maxLength: 80 }
+                itemLabel: { type: string, minLength: 2, maxLength: 40 }
+                active: { type: boolean }
+      responses:
+        "200": { description: "The whole menu" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/categories/{slug}/image:
+    parameters: [{ $ref: "#/components/parameters/CategorySlug" }]
+    put:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Replace the category picture
+      description: Needs `menu.manage`. Stored in the database as WebP, never cropped.
+      requestBody:
+        required: true
+        description: The image file itself, 4 MB at most and 400 pixels or more on each side
+        content:
+          image/jpeg: {}
+          image/png: {}
+          image/webp: {}
+          image/avif: {}
+      responses:
+        "200": { description: "The whole menu" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/settings:
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Hours, services, delivery areas, policies and the setup checklist
+      description: Needs `settings.manage`.
+      responses:
+        "200": { description: "`{ config, checklist }`" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Change settings
+      description: |
+        Needs `settings.manage`. Each part is saved whole. Parts left out stay as they are.
+        Times are minutes after midnight in Lahore. Closing at or before opening means the next day.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                service: { type: object, required: [deliveryEnabled, pickupEnabled, preparationMinutes], properties: { deliveryEnabled: { type: boolean }, pickupEnabled: { type: boolean }, preparationMinutes: { type: [integer, "null"] } } }
+                hours: { type: array, items: { type: object, required: [day, opensAt, closesAt], properties: { day: { type: integer, minimum: 0, maximum: 6, description: 0 is Sunday }, opensAt: { type: integer }, closesAt: { type: integer } } } }
+                zones: { type: array, items: { type: object, required: [name, minimumOrder, deliveryMinutes, charges], properties: { id: { type: string }, name: { type: string }, minimumOrder: { $ref: "#/components/schemas/Paisa" }, deliveryMinutes: { type: [integer, "null"] }, charges: { type: array, items: { type: object, properties: { from: { $ref: "#/components/schemas/Paisa" }, fee: { $ref: "#/components/schemas/Paisa" } } } } } } }
+                policies: { type: object, required: [cancellationPolicy, refundPolicy, retentionDays], properties: { cancellationPolicy: { type: [string, "null"] }, refundPolicy: { type: [string, "null"] }, retentionDays: { type: [integer, "null"], minimum: 7, maximum: 3650 } } }
+      responses:
+        "200": { description: "`{ config, checklist }`" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/staff:
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Staff accounts, roles and what each role may do
+      description: Needs `staff.manage`. Never includes passwords.
+      responses:
+        "200": { description: "`{ staff, roles, permissions }`" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Add someone and get their one-time setup link
+      description: Needs `staff.manage`. `setupToken` is shown once, works once and lasts 48 hours. Only its hash is stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, role]
+              properties:
+                name: { type: string }
+                email: { type: string, format: email }
+                role: { type: string, enum: [SUPER_ADMIN, RESTAURANT_MANAGER, ORDER_MANAGER, KITCHEN_STAFF, DELIVERY_MANAGER] }
+      responses:
+        "201": { description: "`{ id, setupToken, validHours }`" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/staff/{id}:
+    parameters: [{ $ref: "#/components/parameters/StaffId" }]
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Change a role, or give or remove access
+      description: Needs `staff.manage`. Nobody can change their own account, and one active Super Admin always remains. Applies at once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string }
+                active: { type: boolean }
+      responses:
+        "200": { description: "Updated list" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /admin/staff/{id}/setup-link:
+    parameters: [{ $ref: "#/components/parameters/StaffId" }]
+    post:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Make a new link for choosing a password
+      description: Needs `staff.manage`. Older links stop working.
+      responses:
+        "200": { description: "`{ id, setupToken, validHours }`" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /admin/setup-password:
+    post:
+      tags: [Staff]
+      summary: Choose a password with a setup link
+      description: "Public: the link is the proof. Limit: 30 per 10 minutes per address."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string, format: password, minLength: 12, maxLength: 128 }
+      responses:
+        "200": { description: "`{ email }`" }
+        "410": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /sign-in/email:
     servers: [{ url: /api/auth }]
     post:
@@ -388,7 +727,8 @@ paths:
       summary: Staff sign-in
       description: |
         Served by Better Auth, so the answer is not wrapped in `data`. Sets an HttpOnly cookie for 12 hours.
-        Limit: 5 per 5 minutes per address. There is no sign-up endpoint.
+        Limits: 5 failed tries per 5 minutes for one account from one address, and 60 sign-ins per 5 minutes
+        per address. There is no sign-up endpoint.
       requestBody:
         required: true
         content:
@@ -402,6 +742,7 @@ paths:
       responses:
         "200": { description: Signed in }
         "401": { description: Wrong details or disabled account }
+        "429": { description: Too many tries }
   /sign-out:
     servers: [{ url: /api/auth }]
     post:
@@ -415,6 +756,8 @@ components:
     staffSession: { type: apiKey, in: cookie, name: genz-staff.session_token }
   parameters:
     ProductId: { name: id, in: path, required: true, schema: { type: string }, example: plain-fries }
+    StaffId: { name: id, in: path, required: true, schema: { type: string } }
+    CategorySlug: { name: slug, in: path, required: true, schema: { type: string }, example: burgers }
     OrderId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
   responses:
     Error:

@@ -67,9 +67,14 @@ Table restaurant_settings {
   pause_message text
   currency "character(3)" [not null, default: `'PKR'::bpchar`]
   updated_at "timestamp(3) with time zone" [not null]
+  cancellation_policy text
+  refund_policy text
+  retention_days integer
+  retention_ran_at "timestamp(3) with time zone"
 
   Note: '''
     One row (id = 1). Ordering is off until an authorized person turns it on.
+    Check settings_retention: (((retention_days >= 7) AND (retention_days <= 3650)))
     Check settings_single_row: ((id = 1))
   '''
 }
@@ -90,6 +95,8 @@ Table branches {
   preparation_minutes integer
   created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
   updated_at "timestamp(3) with time zone" [not null]
+  delivery_paused boolean [not null, default: `false`]
+  pickup_paused boolean [not null, default: `false`]
 
   Note: '''
     Check branch_preparation_positive: ((preparation_minutes > 0))
@@ -341,12 +348,18 @@ Table orders {
   request_hash "character(64)" [not null]
   placed_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
   updated_at "timestamp(3) with time zone" [not null]
+  acknowledged_at "timestamp(3) with time zone"
+  acknowledged_by_id text
+  anonymized_at "timestamp(3) with time zone"
+  ready_at "timestamp(3) with time zone"
 
   indexes {
     (status, placed_at)
     (branch_id, placed_at)
     (customer_id, placed_at)
     (delivery_zone_id)
+    (placed_at)
+    (acknowledged_by_id)
   }
 
   Note: '''
@@ -415,6 +428,7 @@ Table order_status_history {
   indexes {
     (order_id, created_at)
     (changed_by_id)
+    (to_status, created_at)
   }
 
   Note: '''
@@ -616,6 +630,23 @@ Table auth_rate_limits {
   '''
 }
 
+Table media_assets {
+  id text [pk, not null]
+  bytes bytea [not null]
+  width integer [not null]
+  height integer [not null]
+  uploaded_by_id text
+  created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (uploaded_by_id)
+  }
+
+  Note: '''
+    Uploaded photos, re-encoded and served from /media/<id>.webp. Kept in the database so they survive redeploys on any host and are part of its backups.
+  '''
+}
+
 Ref: branch_hours.branch_id > branches.id [delete: cascade]
 Ref: delivery_zones.branch_id > branches.id [delete: cascade]
 Ref: delivery_charges.zone_id > delivery_zones.id [delete: cascade]
@@ -629,6 +660,7 @@ Ref: combo_items.component_id > products.id [delete: restrict]
 Ref: deals.product_id > products.id [delete: restrict]
 Ref: customer_addresses.customer_id > customers.id [delete: cascade]
 Ref: customer_addresses.zone_id > delivery_zones.id [delete: cascade]
+Ref: orders.acknowledged_by_id > admin_users.id [delete: set null]
 Ref: orders.branch_id > branches.id [delete: restrict]
 Ref: orders.customer_id > customers.id [delete: restrict]
 Ref: orders.delivery_zone_id > delivery_zones.id [delete: set null]
@@ -649,3 +681,4 @@ Ref: admin_users.role_key > roles.key [delete: restrict]
 Ref: admin_sessions.user_id > admin_users.id [delete: cascade]
 Ref: admin_accounts.user_id > admin_users.id [delete: cascade]
 Ref: activity_logs.admin_user_id > admin_users.id [delete: set null]
+Ref: media_assets.uploaded_by_id > admin_users.id [delete: set null]
