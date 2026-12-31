@@ -31,15 +31,17 @@ serve() {
 }
 
 failed=0
-for name in ${@:-portal menu-cart checkout accessibility}; do
+for name in ${@:-portal menu-cart checkout checkout-radius deals orders analytics accessibility}; do
   echo "== $name"
   fresh
-  if [ "$name" != portal ]; then
+  if [ "$name" != portal ] && [ "$name" != checkout-radius ]; then
     run scripts/configure-restaurant.ts tests/browser/restaurant.test.json >/dev/null
-    echo 'update restaurant_settings set ordering_enabled = true' | psql genz_e2e
+    if [ "$name" != analytics ]; then
+      echo 'update restaurant_settings set ordering_enabled = true' | psql genz_e2e
+    fi
   fi
   serve
-  if [ "$name" != portal ]; then
+  if [ "$name" != portal ] && [ "$name" != analytics ] && [ "$name" != checkout-radius ]; then
     # The database was changed directly, so give built pages time to refresh.
     sleep 61
     for _ in 1 2; do

@@ -88,7 +88,7 @@ function Receipt({ order }: { order: StaffOrder }) {
       {totals && (
         <dl>
           <Row label="Subtotal" value={formatPrice(totals.subtotal)} />
-          {totals.discount > 0 && <Row label="Discount" value={`−${formatPrice(totals.discount)}`} />}
+          {totals.discount > 0 && <Row label={totals.discountLabel ?? "Discount"} value={`−${formatPrice(totals.discount)}`} />}
           {order.mode === "delivery" && <Row label="Delivery charge" value={formatPrice(totals.deliveryFee)} />}
           <div className="mt-1 flex justify-between gap-3 text-lg font-extrabold">
             <dt>Total</dt>

@@ -7,12 +7,12 @@ type Step = Partial<Record<OrderStatus, PermissionKey>>;
 const steps: Record<OrderStatus, Step> = {
   RECEIVED: { ACCEPTED: "orders.accept", REJECTED: "orders.accept", CANCELLED: "orders.cancel" },
   ACCEPTED: { PREPARING: "orders.prepare", CANCELLED: "orders.cancel" },
-  PREPARING: {
-    READY_FOR_PICKUP: "orders.prepare",
+  PREPARING: { READY: "orders.prepare", CANCELLED: "orders.cancel" },
+  READY: {
     OUT_FOR_DELIVERY: "orders.dispatch",
+    COMPLETED: "orders.complete",
     CANCELLED: "orders.cancel",
   },
-  READY_FOR_PICKUP: { COMPLETED: "orders.complete", CANCELLED: "orders.cancel" },
   OUT_FOR_DELIVERY: { COMPLETED: "orders.complete", CANCELLED: "orders.cancel" },
   COMPLETED: {},
   REJECTED: {},
@@ -25,8 +25,8 @@ export function permissionFor(
   to: OrderStatus,
   mode: FulfilmentMode,
 ): PermissionKey | null {
-  if (to === "READY_FOR_PICKUP" && mode !== "pickup") return null;
-  if (to === "OUT_FOR_DELIVERY" && mode !== "delivery") return null;
+  if (from === "READY" && to === "COMPLETED" && mode !== "pickup") return null;
+  if ((from === "OUT_FOR_DELIVERY" || to === "OUT_FOR_DELIVERY") && mode !== "delivery") return null;
   return steps[from][to] ?? null;
 }
 

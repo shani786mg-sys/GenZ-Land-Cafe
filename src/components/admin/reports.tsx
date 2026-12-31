@@ -1,77 +1,22 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { ReportPeriod } from "@/components/admin/report-period";
 import { DayTable, SalesChart } from "@/components/admin/sales-chart";
-import { Empty, Failed, inputStyle, Loading, PageHead, Panel, Segments } from "@/components/admin/ui";
-import { useResource } from "@/lib/admin/client";
-import { daysBefore, formatDay, today } from "@/lib/admin/dates";
+import { Empty, Panel } from "@/components/admin/ui";
+import { formatDay } from "@/lib/admin/dates";
 import type { Report } from "@/lib/admin/types";
 import { paymentLabels } from "@/lib/payment";
 import { formatPrice } from "@/lib/pricing";
 import type { PaymentMethodId } from "@/lib/types";
 
-const presets = {
-  today: () => ({ from: today(), to: today() }),
-  yesterday: () => ({ from: daysBefore(today(), 1), to: daysBefore(today(), 1) }),
-  week: () => ({ from: daysBefore(today(), 6), to: today() }),
-  month: () => ({ from: `${today().slice(0, 8)}01`, to: today() }),
-};
-type Preset = keyof typeof presets;
-
 export function ReportsPage() {
-  const [preset, setPreset] = useState<Preset | "custom">("week");
-  const [range, setRange] = useState(presets.week);
-  const valid = range.from !== "" && range.to !== "" && range.from <= range.to;
-  // Keeps the last good report on screen while a date is half typed.
-  const [asked, setAsked] = useState(range);
-  if (valid && (asked.from !== range.from || asked.to !== range.to)) setAsked(range);
-  const { data, error, reload } = useResource<Report>(`/reports?from=${asked.from}&to=${asked.to}`);
-
-  const pick = (key: "from" | "to") => (e: { target: { value: string } }) => {
-    const { value } = e.target;
-    setPreset("custom");
-    setRange((r) => ({ ...r, [key]: value }));
-  };
-
-  return (
-    <>
-      <PageHead title="Reports" />
-      <div className="mb-6 flex flex-wrap items-center gap-3">
-        <div className="max-w-full overflow-x-auto">
-          <Segments<Preset | "custom">
-            label="Period"
-            value={preset}
-            onChange={(next) => {
-              setPreset(next);
-              if (next !== "custom") setRange(presets[next]());
-            }}
-            options={[
-              { id: "today", label: "Today" },
-              { id: "yesterday", label: "Yesterday" },
-              { id: "week", label: "Last 7 days" },
-              { id: "month", label: "This month" },
-              { id: "custom", label: "Dates" },
-            ]}
-          />
-        </div>
-        <label className="flex items-center gap-2 text-sm text-muted">
-          From
-          <input type="date" value={range.from} max={today()} onChange={pick("from")} className={inputStyle} />
-        </label>
-        <label className="flex items-center gap-2 text-sm text-muted">
-          To
-          <input type="date" value={range.to} max={today()} onChange={pick("to")} className={inputStyle} />
-        </label>
-        {!valid && <p className="text-sm text-danger">The end date must not be before the start.</p>}
-      </div>
-      {data ? <ReportView report={data} /> : error ? <Failed message={error} retry={reload} /> : <Loading />}
-    </>
-  );
+  return <ReportPeriod title="Online reports">{(report) => <ReportView report={report} />}</ReportPeriod>;
 }
 
 function ReportView({ report: r }: { report: Report }) {
   const t = r.totals;
-  const average = t.completed > 0 ? Math.round(t.sales / t.completed / 100) * 100 : null;
+  const average = r.averageOrderValue;
   const topItem = Math.max(...r.bestSellers.map((b) => b.quantity), 1);
   return (
     <div className="space-y-6">

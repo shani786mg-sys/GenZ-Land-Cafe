@@ -1,7 +1,7 @@
 "use client";
 
 import { createStore } from "@/lib/store";
-import type { OrderStatus, PaymentStatus } from "@/lib/types";
+import type { FulfilmentMode, OrderStatus, PaymentStatus } from "@/lib/types";
 
 export interface SavedOrder {
   reference: string;
@@ -69,16 +69,21 @@ export const paymentStatusLabels: Record<PaymentStatus, string> = {
   REFUNDED: "Refunded",
 };
 
-export const statusLabels: Record<OrderStatus, { title: string; note: string }> = {
+const statusLabels: Record<OrderStatus, { title: string; note: string }> = {
   RECEIVED: { title: "Order received", note: "The café has your order but hasn't accepted it yet." },
   ACCEPTED: { title: "Accepted", note: "The café has accepted your order." },
   PREPARING: { title: "Preparing", note: "Your food is being made." },
-  READY_FOR_PICKUP: { title: "Ready for pickup", note: "Your order is waiting at the café." },
+  READY: { title: "Ready", note: "Your food is ready and waiting to go out for delivery." },
   OUT_FOR_DELIVERY: { title: "Out for delivery", note: "Your order is on its way." },
   COMPLETED: { title: "Completed", note: "This order is finished." },
   REJECTED: { title: "Not accepted", note: "The café couldn't take this order. Call them if you have a question." },
   CANCELLED: { title: "Cancelled", note: "This order was cancelled. Call the café if you have a question." },
 };
+
+export const trackingLabel = (status: OrderStatus, mode: FulfilmentMode) =>
+  status === "READY" && mode === "pickup"
+    ? { title: "Ready for pickup", note: "Your order is waiting at the café." }
+    : statusLabels[status];
 
 export const isFinished = (status: OrderStatus) =>
   status === "COMPLETED" || status === "REJECTED" || status === "CANCELLED";

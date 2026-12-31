@@ -9,6 +9,7 @@ import { Sheet } from "@/components/ui/sheet";
 import { actOnOrder } from "@/lib/admin/live";
 import { moveNames } from "@/lib/admin/order-stage";
 import type { StaffOrder } from "@/lib/admin/types";
+import { formatPrice } from "@/lib/pricing";
 
 export function ModeLabel({ order }: { order: Pick<StaffOrder, "mode" | "zoneName"> }) {
   const Icon = order.mode === "pickup" ? Store : Bike;
@@ -20,21 +21,53 @@ export function ModeLabel({ order }: { order: Pick<StaffOrder, "mode" | "zoneNam
   );
 }
 
-export function ItemList({ order, large = false }: { order: StaffOrder; large?: boolean }) {
+/** +923001234567 as people here write it: 0300 1234567 */
+export const localPhone = (phone: string) => phone.replace(/^\+92(\d{3})/, "0$1 ");
+
+/** Nothing for staff who may not see customers. */
+export function CustomerDetails({ order, address = false }: { order: StaffOrder; address?: boolean }) {
+  const { customer } = order;
+  if (!customer) return null;
+  if (customer.removed) return <p className="text-muted">Details removed</p>;
   return (
-    <ul className={large ? "space-y-3 text-xl" : "space-y-1.5"}>
+    <div className="min-w-0">
+      <p className="font-semibold break-words">{customer.name}</p>
+      <a
+        href={`tel:${customer.phone}`}
+        className="inline-flex min-h-6 items-center whitespace-nowrap text-muted underline decoration-control underline-offset-4 hover:text-primary"
+      >
+        {localPhone(customer.phone)}
+      </a>
+      {address && customer.address && (
+        <p className="break-words text-muted">{[customer.address, customer.addressDetails].filter(Boolean).join(", ")}</p>
+      )}
+    </div>
+  );
+}
+
+export function ItemList({ order, large = false, priced = false }: {
+  order: StaffOrder;
+  large?: boolean;
+  priced?: boolean;
+}) {
+  return (
+    <ul className={large ? "space-y-3 text-xl" : priced ? "divide-y divide-border" : "space-y-1.5"}>
       {order.items.map((item, i) => (
-        <li key={i} className="flex gap-2.5">
+        <li key={i} className={`flex gap-2.5 ${priced ? "py-3" : ""}`}>
           <span className={`price shrink-0 text-primary ${large ? "min-w-9" : "min-w-6"}`}>{item.quantity}×</span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1 wrap-anywhere">
             <p className="leading-snug font-bold">{item.name}</p>
             {item.detail && <p className={`leading-snug text-muted ${large ? "text-base" : "text-sm"}`}>{item.detail}</p>}
+            {priced && item.unitPrice !== null && item.quantity > 1 && (
+              <p className="text-sm text-muted">{formatPrice(item.unitPrice)} each</p>
+            )}
             {item.instructions && (
               <p className={`mt-0.5 border-l-2 border-primary pl-2 leading-snug font-semibold break-words ${large ? "text-lg" : "text-sm"}`}>
                 {item.instructions}
               </p>
             )}
           </div>
+          {priced && item.lineTotal !== null && <span className="price">{formatPrice(item.lineTotal)}</span>}
         </li>
       ))}
     </ul>
@@ -58,12 +91,9 @@ export function OrderActions({ order, full = false }: { order: StaffOrder; full?
     return worked;
   };
 
-  const moves = order.nextStatuses.filter((s) => s !== "REJECTED" && s !== "CANCELLED" && s !== "READY_FOR_PICKUP");
+  const main = order.nextStatuses.find((s) => s !== "REJECTED" && s !== "CANCELLED");
   const canReject = order.nextStatuses.includes("REJECTED");
   const canCancel = order.nextStatuses.includes("CANCELLED") && !canReject;
-  // A delivery normally leaves after the kitchen says it's ready, but it can go sooner.
-  const main = order.canMarkReady ? "ready" : moves[0];
-  const early = full && order.canMarkReady && moves.includes("OUT_FOR_DELIVERY");
   if (!main && !canReject && !(full && canCancel)) return null;
 
   return (
@@ -72,21 +102,11 @@ export function OrderActions({ order, full = false }: { order: StaffOrder; full?
         <button
           type="button"
           disabled={busy}
-          aria-label={`${main === "ready" ? "Mark ready" : moveNames[main]}, ${order.reference}`}
-          onClick={() => void act(main === "ready" ? "ready" : { status: main })}
+          aria-label={`${moveNames[main]}, ${order.reference}`}
+          onClick={() => void act({ status: main })}
           className={button("primary", full ? "md" : "sm", "flex-1 whitespace-nowrap")}
         >
-          {busy ? "Saving…" : main === "ready" ? "Mark ready" : moveNames[main]}
-        </button>
-      )}
-      {early && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void act({ status: "OUT_FOR_DELIVERY" })}
-          className={button("outline", "md", "flex-1 whitespace-nowrap")}
-        >
-          Dispatch now
+          {busy ? "Saving…" : moveNames[main]}
         </button>
       )}
       {canReject && (

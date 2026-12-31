@@ -3,6 +3,8 @@
 import { Check } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useId, useRef, useState, type CSSProperties } from "react";
+import { useCatalog } from "@/components/catalog-provider";
+import { OfferNote, WasPrice } from "@/components/product/offer-price";
 import { ProductImage } from "@/components/product/product-image";
 import { button } from "@/components/ui/button";
 import { QuantityStepper } from "@/components/ui/quantity-stepper";
@@ -28,12 +30,17 @@ export function ProductCustomizer({ product, editId }: { product: Product; editI
 
   const choiceName = product.variantLabel?.toLowerCase() ?? "option";
   const variantIndex = product.variants.findIndex((v) => v.id === variantId);
+  const optionCount = product.variants.length;
+  const cols = optionCount === 4 ? 2 : Math.min(Math.max(optionCount, 1), 3);
+  const place = Math.max(variantIndex, 0);
   // A bigger size looks bigger. Portions keep one scale: more pieces, not larger ones.
   const artScale =
     product.type === "size" && variantIndex >= 0
-      ? 1 - (product.variants.length - 1 - variantIndex) * 0.12
+      ? 1 - (optionCount - 1 - variantIndex) * Math.min(0.12, 0.4 / Math.max(optionCount - 1, 1))
       : 1;
   const price = unitPrice(product, { variantId, addOnIds });
+  const { offerFor } = useCatalog();
+  const offer = offerFor(product, price ?? product.basePrice);
 
   // Editing from the drawer returns to it. The cart page is already underneath.
   const close = () =>
@@ -59,10 +66,10 @@ export function ProductCustomizer({ product, editId }: { product: Product; editI
   return (
     <Sheet title={product.name} side="bottom" onClose={close} hideHeader>
       <div className="grid min-h-0 flex-1 overflow-y-auto overscroll-contain md:grid-cols-2 md:overflow-hidden">
-        <div className="relative h-[clamp(9rem,26svh,14rem)] bg-background md:h-auto md:min-h-[32rem]">
-          <div className="rise absolute inset-4 md:inset-8">
-            <div className="size-art absolute inset-0" style={{ "--size": artScale } as CSSProperties}>
-              <ProductImage product={product} sizes="(min-width: 48rem) 400px, 80vw" />
+        <div className="relative h-[clamp(9rem,26svh,14rem)] bg-background md:h-auto md:min-h-[min(32rem,85dvh)]">
+          <div className="rise absolute inset-3 grid place-items-center [container-type:size] md:inset-6">
+            <div className="size-art w-[min(100cqw,100cqh)]" style={{ "--size": artScale } as CSSProperties}>
+              <ProductImage product={product} sizes="(min-width: 48rem) 400px, 24svh" />
             </div>
           </div>
         </div>
@@ -78,8 +85,9 @@ export function ProductCustomizer({ product, editId }: { product: Product; editI
               {product.description && <p className="mt-2 text-muted">{product.description}</p>}
               <p className="price mt-3 text-xl text-primary">
                 {price === null && "From "}
-                <Ticker value={price ?? product.basePrice} format={formatPrice} />
+                <Ticker value={offer?.price ?? price ?? product.basePrice} format={formatPrice} /> <WasPrice offer={offer} />
               </p>
+              <OfferNote offer={offer} />
             </div>
 
             {product.includes.length > 0 && (
@@ -114,12 +122,22 @@ export function ProductCustomizer({ product, editId }: { product: Product; editI
                     </span>
                   )}
                 </legend>
-                <div className="relative isolate grid grid-cols-3 gap-2">
+                <div
+                  className="relative isolate grid auto-rows-fr gap-2"
+                  style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}
+                >
                   <span
                     aria-hidden
                     className="option-highlight"
                     data-show={variantIndex >= 0 || undefined}
-                    style={{ "--i": Math.max(variantIndex, 0) } as CSSProperties}
+                    style={
+                      {
+                        "--cols": cols,
+                        "--rows": Math.ceil(optionCount / cols),
+                        "--col": place % cols,
+                        "--row": Math.floor(place / cols),
+                      } as CSSProperties
+                    }
                   />
                   {product.variants.map((variant) => (
                     <label
@@ -140,10 +158,10 @@ export function ProductCustomizer({ product, editId }: { product: Product; editI
                         }}
                         className="absolute inset-0 appearance-none opacity-0"
                       />
-                      <span className="font-bold">{variant.name}</span>
+                      <span className="font-bold break-words">{variant.name}</span>
                       <span className="text-sm">{variant.detail}</span>
                       <span className="price mt-2">
-                        {variant.available ? formatPrice(variant.price) : "Sold out"}
+                        {variant.available ? formatPrice(offerFor(product, variant.price)?.price ?? variant.price) : "Sold out"}
                       </span>
                     </label>
                   ))}
@@ -214,7 +232,7 @@ export function ProductCustomizer({ product, editId }: { product: Product; editI
               ) : (
                 <>
                   <span>{editing ? "Update" : "Add to cart"}</span>
-                  <Ticker value={price * quantity} format={formatPrice} className="price" />
+                  <Ticker value={(offer?.price ?? price) * quantity} format={formatPrice} className="price" />
                 </>
               )}
             </button>

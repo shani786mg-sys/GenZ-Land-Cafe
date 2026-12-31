@@ -4,11 +4,39 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRef, useState, type CSSProperties } from "react";
 import { useCatalog } from "@/components/catalog-provider";
+import { PlaceholderArt } from "@/components/product/placeholder-art";
 import { ProductGrid } from "@/components/product/product-grid";
+import { useCardImage } from "@/components/ui/use-card-image";
 import { centerInScroller } from "@/lib/media";
-import type { CategorySlug } from "@/lib/types";
+import type { Category, CategorySlug } from "@/lib/types";
 
 const PREVIEW_COUNT = 8;
+
+/** The rail stays usable while its thumbnails load. */
+function CategoryPhoto({ category }: { category: Category }) {
+  const photo = useCardImage(category.image);
+  return (
+    <span
+      data-pending={photo.pending || undefined}
+      className="card-photo relative block aspect-square w-[82%] transition-transform duration-300 ease-out group-hover:-translate-y-1 group-hover:scale-105"
+    >
+      {photo.failed ? (
+        <PlaceholderArt category={category.slug} className="size-full" />
+      ) : (
+        <Image
+          key={category.image}
+          src={category.image}
+          alt=""
+          fill
+          sizes="110px"
+          className="object-contain"
+          onLoad={photo.onLoad}
+          onError={photo.onError}
+        />
+      )}
+    </span>
+  );
+}
 
 /** Category rail plus the product shelf it controls. Starts on featured items. */
 export function HomeMenu() {
@@ -35,7 +63,7 @@ export function HomeMenu() {
           What are you craving?
         </h2>
         <div ref={scroller} className="wrap no-scrollbar overflow-x-auto py-1">
-          <ul className="rail">
+          <ul className="rail" style={{ "--n": categories.length } as CSSProperties}>
             <li
               role="presentation"
               aria-hidden
@@ -50,9 +78,7 @@ export function HomeMenu() {
                   onClick={(e) => choose(c.slug, i, e.currentTarget)}
                   className="group relative z-20 flex h-full w-full flex-col items-center gap-1 rounded-md border border-border px-1.5 pt-3 pb-3 transition-[border-color,color,scale] duration-200 active:scale-[0.97] hover:border-control aria-pressed:border-transparent aria-pressed:text-background"
                 >
-                  <span className="relative block aspect-square w-[82%] transition-transform duration-300 ease-out group-hover:-translate-y-1 group-hover:scale-105">
-                    <Image src={c.image} alt="" fill sizes="110px" className="object-contain" />
-                  </span>
+                  <CategoryPhoto category={c} />
                   <span className="text-sm leading-tight font-semibold text-balance">{c.name}</span>
                 </button>
               </li>
@@ -78,8 +104,7 @@ export function HomeMenu() {
         <ProductGrid
           key={selected ?? "featured"}
           products={shown}
-          animate
-          columns={selected ? undefined : "grid-cols-2 lg:grid-cols-4"}
+          layout={selected ? "menu" : "featured"}
         />
       </section>
     </>

@@ -7,7 +7,7 @@ const owner=await mk('owner'); owner.on('dialog',d=>d.accept());
 await login(owner,'owner@example.test');
 
 // ---- 1. nothing configured: ordering can't open
-const open=owner.getByRole('button',{name:'Open online ordering'});
+const open=owner.getByRole('switch',{name:'Online ordering',exact:true});
 await open.first().waitFor(); ok('open button is off while setup is missing',await open.first().isDisabled());
 let r=await call(owner,'/ordering','PATCH',{enabled:true}); ok('server refuses too',r.status>=400&&sql('select ordering_enabled from restaurant_settings')==='f',r);
 
@@ -47,15 +47,15 @@ const x=await mk('stranger'); await x.goto(links['om@example.test']); await x.fi
 ok('each role lands where it works',P.kitchen.url().endsWith('/admin/kitchen')&&P.rider.url().endsWith('/admin/live')&&P.om.url().endsWith('/admin'),[P.kitchen.url(),P.rider.url(),P.om.url()]);
 
 // ---- 4. who may go where
-for(const [k,path,allowed] of [['kitchen','/admin',0],['kitchen','/admin/live',0],['kitchen','/admin/orders',0],['kitchen','/admin/staff',0],['kitchen','/admin/reports',0],['kitchen','/admin/menu',1],['rider','/admin/staff',0],['rider','/admin/kitchen',0],['om','/admin/settings',0],['om','/admin/staff',0],['om','/admin/reports',0],['manager','/admin/staff',0],['manager','/admin/reports',1],['manager','/admin/settings',1]]){
+for(const [k,path,allowed] of [['kitchen','/admin',0],['kitchen','/admin/live',0],['kitchen','/admin/orders',0],['kitchen','/admin/staff',0],['kitchen','/admin/reports',0],['kitchen','/admin/menu',1],['kitchen','/admin/customers',0],['rider','/admin/content',0],['om','/admin/deals',0],['om','/admin/content',0],['om','/admin/customers',1],['manager','/admin/deals',1],['manager','/admin/content',1],['rider','/admin/staff',0],['rider','/admin/kitchen',0],['om','/admin/settings',0],['om','/admin/staff',0],['om','/admin/reports',0],['manager','/admin/staff',0],['manager','/admin/reports',1],['manager','/admin/settings',1]]){
  await P[k].goto(B+path); await settle(P[k],300); ok(`${k} ${allowed?'opens':'is kept out of'} ${path}`,(new URL(P[k].url()).pathname===path)===!!allowed,P[k].url()); }
-await P.om.goto(B+'/admin'); const nav=await P.om.locator('aside nav').innerText(); ok('menu lists only allowed pages',!/Staff|Reports|Settings/.test(nav),nav);
+await P.om.goto(B+'/admin'); const nav=await P.om.locator('aside nav').innerText(); ok('menu lists only allowed pages',!/Settings|Deals|Content/.test(nav)&&/Overview\s+Online Orders\s+Products & Categories\s+Customers/.test(nav),nav);
 const me=sql("select id from admin_users where email='manager@example.test'");
 ok('manager cannot promote themselves',(await call(P.manager,'/staff/'+me,'PATCH',{role:'SUPER_ADMIN'})).status===403);
 ok('owner cannot change own role',(await call(owner,'/staff/'+sql("select id from admin_users where email='owner@example.test'"),'PATCH',{role:'KITCHEN_STAFF'})).status>=400&&sql("select role_key from admin_users where email='owner@example.test'")==='SUPER_ADMIN');
 
 // ---- 5. open ordering
-await owner.goto(B+'/admin'); await open.first().waitFor(); await owner.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>/Open online ordering/.test(b.textContent)&&!b.disabled),null,{timeout:T}); await open.first().click(); ok('ordering opened from the dashboard',await seen(owner.getByText('Online ordering is open.'))); ok('and saved',sql('select ordering_enabled from restaurant_settings')==='t');
+await owner.goto(B+'/admin'); await open.first().click({timeout:T}); ok('ordering opened from the dashboard',await seen(owner.getByText('Online ordering enabled.'))); ok('and saved',sql('select ordering_enabled from restaurant_settings')==='t');
 
 // ---- 6. a real customer orders
 await P.om.goto(B+'/admin/live'); await P.om.mouse.click(700,600); await P.kitchen.goto(B+'/admin/kitchen'); await P.kitchen.mouse.click(600,600); await P.om2.goto(B+'/admin/live'); await P.rider.goto(B+'/admin/live'); await P.rider.mouse.click(200,700);
@@ -103,8 +103,19 @@ const kt=await P.kitchen.locator('body').innerText(); ok('kitchen screen has no 
 const feed=JSON.stringify((await call(P.kitchen,'/orders/live')).body); ok('nor does the data it receives',!/Browser Customer|Secret Street|1234567|CASH/.test(feed)&&/"totals":null/.test(feed),feed);
 await P.kitchen.screenshot({path:D+'kitchen.png'});
 await P.kitchen.getByRole('button',{name:`Start preparing, ${A}`}).click(); ok('preparing',await seen(P.kitchen.getByRole('button',{name:`Mark ready, ${A}`}))); const timer=()=>P.kitchen.getByRole('timer').first().innerText(); const a1=await timer(); await settle(P.kitchen,2200); ok('timer runs',a1!==await timer(),a1); await P.kitchen.screenshot({path:D+'kitchen-preparing.png'});
-ok('delivery cannot leave its role',(await call(P.kitchen,'/orders/'+sql(`select id from orders where reference='${A}'`)+'/status','PATCH',{status:'OUT_FOR_DELIVERY',expectedStatus:'PREPARING'})).status===403);
+const dispatchPath='/orders/'+sql(`select id from orders where reference='${A}'`)+'/status';
+ok('no early dispatch',(await call(P.rider,dispatchPath,'PATCH',{status:'OUT_FOR_DELIVERY',expectedStatus:'PREPARING'})).status===409);
+ok('customer sees preparing',await seen(c.getByRole('heading',{level:1,name:/preparing/i}),15000));
+await card(P.om,A).getByRole('button').first().click();
+const drawer=P.om.getByRole('dialog'), timeline=drawer.getByRole('list',{name:'Status timeline'});
+await drawer.getByRole('button',{name:'Timeline'}).click();
 await P.kitchen.getByRole('button',{name:`Mark ready, ${A}`}).click(); ok('leaves the kitchen screen',await gone(card(P.kitchen,A)));
+ok('kitchen cannot dispatch',(await call(P.kitchen,dispatchPath,'PATCH',{status:'OUT_FOR_DELIVERY',expectedStatus:'READY'})).status===403);
+ok('drawer receives ready',await seen(timeline.locator('[aria-current=step]').getByText('Ready',{exact:true})));
+ok('delivery ready is not pickup or dispatched',await seen(c.getByRole('heading',{level:1,name:/^ready$/i}),15000)&&await seen(c.getByText(/waiting to go out for delivery/)));
+await c.route(`**/api/v1/orders/${A}`,r=>r.abort());
+ok('failed poll keeps the verified status with warning',await seen(c.getByText(/last confirmed status/),15000)&&await c.getByRole('heading',{level:1,name:/^ready$/i}).isVisible());
+await c.unroute(`**/api/v1/orders/${A}`);
 
 // ---- 9. dispatch, complete, tracking
 ok('rider is told',await seen(card(P.rider,A))&&await P.rider.waitForFunction(()=>document.querySelector('[data-alert-count]')?.textContent==='1',null,{timeout:12000}).then(()=>true,()=>false)); ok('rider sees it without scrolling',(await card(P.rider,A).boundingBox()).x<200); await P.rider.screenshot({path:D+'rider-live.png'});
@@ -112,6 +123,13 @@ await card(P.rider,A).getByRole('button',{name:/^Dispatch/}).click(); ok('custom
 await card(P.rider,A).getByRole('button',{name:/^Complete/}).click(); ok('leaves the live list',await gone(card(P.rider,A)));
 ok('customer sees completed',await seen(c.getByRole('heading',{level:1,name:/completed|delivered/i}),30000),await c.locator('h1').innerText()); await c.screenshot({path:D+'customer-completed.png'});
 ok('database agrees',sql(`select status from orders where reference='${A}'`)==='COMPLETED');
+ok('open drawer shows remote completion',await seen(timeline.locator('[aria-current=step]').getByText('Completed',{exact:true}),15000));
+const times=l=>l.locator('time').evaluateAll(nodes=>nodes.map(n=>n.dateTime));
+const staffTimes=await times(timeline), customerTimes=await times(c.locator('main ol'));
+ok('six identical verified timestamps',staffTimes.length===6&&JSON.stringify(staffTimes)===JSON.stringify(customerTimes),[staffTimes,customerTimes]);
+await drawer.getByRole('button',{name:'Timeline'}).click();
+await P.om.screenshot({path:D+'delivery-timeline.png'});
+await P.om.keyboard.press('Escape');
 
 // ---- 10. pickup
 const P1=await checkout({mode:'pickup',items:[{productId:'plain-fries',quantity:2}],note:'Extra napkins'}); await seen(card(P.om,P1)); await P.om.getByRole('button',{name:`Accept, ${P1}`}).click(); await P.kitchen.getByRole('button',{name:`Start preparing, ${P1}`}).click({timeout:T}); await P.kitchen.getByRole('button',{name:`Mark ready, ${P1}`}).click({timeout:T});
@@ -135,12 +153,40 @@ await P.manager.goto(B+'/admin/menu?show=no-photo'); const pf=P.manager.getByLab
 await pf.setInputFiles('test-results/plain-fries.png'); await seen(P.manager.getByAltText('New photo for Plain Fries')); await settle(P.manager,400); await P.manager.screenshot({path:D+'photo-preview.png'}); await P.manager.getByRole('button',{name:'Save photo'}).click(); ok('photo saved',await seen(P.manager.getByText('Photo saved for Plain Fries.')));
 const h3=await(await fetch(B+'/menu/starters')).text(); const m=h3.match(/\/media\/[a-f0-9]+\.webp|%2Fmedia%2F[a-f0-9]+\.webp/); ok('photo on the customer page at once',!!m); await c.goto(B+'/menu/starters',{waitUntil:'networkidle'}); ok('and it loads',await c.evaluate(()=>[...document.images].filter(i=>/media/.test(i.currentSrc)).every(i=>i.naturalWidth>0)&&[...document.images].some(i=>/media/.test(i.currentSrc)))); await c.screenshot({path:D+'customer-photo.png'});
 
+
+// ---- 12b. add, archive, restore and reorder through the screens
+{
+ const m=P.manager, dlg=()=>m.locator('dialog[open]').first(), page=async u=>{const res=await fetch(B+u);return {status:res.status,html:await res.text()}};
+ await sharp({create:{width:900,height:900,channels:4,background:{r:190,g:90,b:40,alpha:1}}}).png().toFile('test-results/new-item.png');
+ await m.goto(B+'/admin/categories'); await m.getByRole('button',{name:'Add category'}).click(); await m.fill('#category-name','Rice Bowls'); await m.fill('#category-label','Rice bowl'); await dlg().locator('input[type=file]').setInputFiles('test-results/new-item.png'); await seen(dlg().getByAltText(/New photo/)); await settle(m,400); await m.screenshot({path:D+'category-new.png'}); await dlg().getByRole('button',{name:'Add category'}).click(); ok('category added',await seen(m.getByText(/Rice Bowls added/)));
+ ok('empty category stays off the website',(await page('/menu/rice-bowls')).status===404&&!(await page('/menu')).html.includes('Rice Bowls'));
+ await m.goto(B+'/admin/menu'); await m.getByRole('button',{name:'Add product'}).click(); await m.fill('#product-name','Peri Bowl'); await m.selectOption('#product-category','rice-bowls'); await m.fill('#product-description','Rice with peri chicken'); await dlg().locator('input[type=file]').setInputFiles('test-results/new-item.png'); await dlg().getByRole('button',{name:'Sizes'}).click(); await dlg().getByRole('button',{name:'Add a size'}).click();
+ for(const [i,[n,d,pr]] of [['Mini','6"','300'],['Small','8"','450'],['Large','10"','700'],['Family','14"','1200']].entries()){const row=dlg().locator('ol > li').nth(i); await row.locator('input').nth(0).fill(n); await row.locator('input').nth(1).fill(d); await row.locator('input').nth(2).fill(pr)}
+ await settle(m,300); await dlg().locator('ol').scrollIntoViewIfNeeded(); await m.screenshot({path:D+'product-new.png'}); await dlg().getByRole('button',{name:'Add product'}).click(); ok('product added and shown',await seen(m.getByText('Peri Bowl is on the website.')));
+ const fresh=await page('/menu/rice-bowls'); ok('new page works on the next load',fresh.status===200&&fresh.html.includes('Peri Bowl'),fresh.status);
+ const v=await mk('four-sizes',{viewport:{width:390,height:844}}); await v.goto(B+'/menu/rice-bowls',{waitUntil:'networkidle'}); await v.getByRole('button',{name:/choose size/i}).first().click(); await settle(v,500);
+ for(const i of [0,3]){await v.locator('dialog input[type=radio]').nth(i).check({force:true}); await settle(v,600); const off=await v.evaluate(n=>{const h=document.querySelector('.option-highlight').getBoundingClientRect(),l=document.querySelectorAll('dialog label:has(input[type=radio])')[n].getBoundingClientRect();return Math.max(Math.abs(h.left-l.left),Math.abs(h.top-l.top),Math.abs(h.width-l.width),Math.abs(h.height-l.height))},i); ok('highlight covers option '+(i+1)+' of 4',off<1.5,off)}
+ await v.screenshot({path:D+'four-sizes.png'}); await v.goto(B+'/',{waitUntil:'networkidle'}); await v.screenshot({path:D+'home-11-categories.png'}); ok('no sideways scroll with 11 categories',await wide(v)<=0); await v.setViewportSize({width:1280,height:850}); await settle(v,500); ok('nor on a laptop',await wide(v)<=0); await v.locator('.rail').scrollIntoViewIfNeeded(); await v.screenshot({path:D+'home-11-categories-wide.png'}); await v.context().close();
+ // reorder
+ await m.goto(B+'/admin/menu'); await m.getByLabel('Category',{exact:true}).selectOption('burgers'); await settle(m,300); const second=(await m.getByRole('button',{name:/^Move .* up$/}).nth(1).getAttribute('aria-label')).slice(5,-3); await m.getByRole('button',{name:`Move ${second} up`}).click(); ok('item moved',await seen(m.getByText(`${second} moved.`))); await m.screenshot({path:D+'products-order.png'});
+ const html=(await page('/menu/burgers')).html, main=html.slice(html.indexOf('<main')); const names=sql("select p.name from products p join categories c on c.id=p.category_id where c.slug='burgers' and p.active order by p.display_order").split('\n'); ok('customers see the new order',names[0]===second&&main.indexOf(names[0])<main.indexOf(names[1]),names.slice(0,2));
+ // featured star
+ await m.getByRole('button',{name:`Feature ${second}`}).click(); ok('featured from the list',await seen(m.getByText(new RegExp(`${second} is (no longer )?featured`))));
+ // archive and restore
+ const before=sql("select id from products where slug='peri-bowl'"); await m.goto(B+'/admin/menu'); await m.getByLabel('Search the menu').fill('peri bowl'); await m.getByRole('button',{name:'Edit Peri Bowl'}).click(); await dlg().getByRole('button',{name:'Archive this product'}).click(); ok('archived',await seen(m.getByText('Peri Bowl is archived.'))); ok('gone on the next load',(await page('/menu/rice-bowls')).status===404);
+ await m.getByRole('button',{name:/^Archived \(/}).click(); await settle(m,300); await m.screenshot({path:D+'archived.png'}); await m.getByRole('button',{name:'Restore Peri Bowl'}).click(); ok('restored hidden',await seen(m.getByText(/Peri Bowl is restored/))&&sql("select id::text||active::text||(archived_at is null)::text from products where slug='peri-bowl'")===before+'falsetrue');
+ // archiving a category the homepage advertises
+ await m.goto(B+'/admin/categories'); await m.getByRole('button',{name:'Edit Broast'}).click(); await dlg().getByRole('button',{name:'Archive this category'}).click(); await seen(m.getByText('Broast is archived.')); const home=(await page('/')).html; ok('homepage drops links to an archived category',!home.includes('href="/menu/broast"'));
+ await m.getByRole('button',{name:/^Archived \(/}).click(); await m.getByRole('button',{name:'Restore Broast'}).click(); await seen(m.getByText(/Broast is restored/)); await m.getByRole('button',{name:/^All \(/}).click(); await m.getByRole('switch',{name:'Show Broast'}).click(); await seen(m.getByText('Broast is shown.')); ok('and gets them back',(await page('/')).html.includes('href="/menu/broast"'));
+ for(const w of [320,390,768,1440]){await m.setViewportSize({width:w,height:850}); for(const u of ['/admin/menu','/admin/categories']){await m.goto(B+u); await m.locator('main li').first().waitFor(); ok(`${u} fits ${w}px`,await wide(m)<=0); if(w===390)await m.screenshot({path:D+u.split('/').pop()+'-390.png'})}} await m.setViewportSize({width:1440,height:900});
+}
+
 // ---- 13. emergency controls
 const status=async()=>(await fetch(B+'/api/v1/ordering/status')).json();
 await owner.goto(B+'/admin'); await settle(owner,1200); await owner.screenshot({path:D+'overview.png'}); await owner.screenshot({path:D+'overview-full.png',fullPage:true});
 const sw=owner.getByRole('switch',{name:/delivery/i}).first(); console.log('  switch:',await sw.getAttribute('aria-label')); await sw.click(); await settle(owner,1200); ok('delivery paused is saved',sql('select delivery_paused from branches')==='t');
 await cart([{productId:'plain-fries',quantity:3}]); await settle(c,800); await c.screenshot({path:D+'customer-delivery-paused.png'}); ok('customer cannot pick delivery',/delivery/i.test(await c.locator('main').innerText())&&JSON.stringify(await status()).includes('"pickup":true'),await status()); await sw.click(); await settle(owner,1000);
-await owner.getByRole('button',{name:'Stop all orders'}).first().click(); await settle(owner,1500); ok('everything stopped',sql('select ordering_enabled from restaurant_settings')==='f'); await cart([{productId:'plain-fries',quantity:3}]); await settle(c,800); ok('customer told',/paused/i.test(await c.locator('main').innerText()),(await c.locator('main').innerText()).slice(0,500)); await c.goto(B+'/menu'); ok('can still browse',await c.getByRole('button',{name:/^Add .* to cart/}).count()>5);
+await open.first().click(); await settle(owner,1500); ok('everything stopped',sql('select ordering_enabled from restaurant_settings')==='f'); await cart([{productId:'plain-fries',quantity:3}]); await settle(c,800); ok('customer told',/paused/i.test(await c.locator('main').innerText()),(await c.locator('main').innerText()).slice(0,500)); await c.goto(B+'/menu'); ok('can still browse',await c.getByRole('button',{name:/^Add .* to cart/}).count()>5);
 await open.first().click(); await settle(owner,1000); ok('opened again',sql('select ordering_enabled from restaurant_settings')==='t');
 
 // ---- 14. printing

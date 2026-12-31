@@ -39,8 +39,13 @@ export function addToCart(
  * are derived from the real cart, so they always settle on the true numbers.
  */
 export function useArrivedCart() {
-  const { count, subtotal } = useCart();
+  const { count, subtotal, discount } = useCart();
   const pending = inFlight.use();
   const arrived = Math.max(count - pending.count, 0);
-  return { count: arrived, subtotal: arrived === 0 ? 0 : Math.max(subtotal - pending.amount, 0) };
+  return {
+    count: arrived,
+    subtotal: arrived === 0 ? 0 : Math.max(subtotal - pending.amount, 0),
+    /** Held back while a mark is in the air, as it belongs to the whole cart */
+    discount: pending.count === 0 ? (discount?.amount ?? 0) : 0,
+  };
 }

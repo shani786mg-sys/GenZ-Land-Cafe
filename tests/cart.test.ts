@@ -95,7 +95,7 @@ describe("cart check", () => {
   it("applies promo codes on the server only", async () => {
     await db().promoCode.create({ data: { code: "TEST10", active: true, type: "PERCENT", value: 10, minSubtotalMinor: 30_000 } });
     const items = [item("plain-fries", { quantity: 3 })];
-    expect((await quote({ items, promoCode: "test10" })).data.totals).toMatchObject({ discount: 5970, total: 53_730 });
+    expect((await quote({ items, promoCode: "test10" })).data.totals).toMatchObject({ discount: 6000, total: 53_700 });
     expect((await quote({ items, promoCode: "FAKE" })).data.blocks[0].code).toBe("INVALID_PROMO");
     expect((await quote({ items: [item("plain-fries")], promoCode: "TEST10" })).data.totals.discount).toBe(0);
   });

@@ -16,6 +16,7 @@ import { dayNames } from "@/lib/hours";
 import { db } from "@/server/db";
 import { loadOrdering } from "@/server/ordering";
 import { configChange, saveConfig } from "@/server/restaurant-config";
+import { coordinates } from "@/server/schemas";
 
 const time = z
   .string()
@@ -30,22 +31,24 @@ const schema = z.strictObject({
   pickupEnabled: z.boolean(),
   deliveryEnabled: z.boolean(),
   preparationMinutes: minutes,
+  coverage: coordinates.extend({ radiusKm: z.number().positive().max(500) }).nullable().optional(),
   hours: z.array(z.strictObject({ days: z.array(z.enum(dayNames)).min(1), opens: time, closes: time })),
   deliveryZones: z.array(
     z.strictObject({
       id: z.string(),
       name: z.string(),
       minimumOrder: rupees,
-      deliveryMinutes: minutes,
+      deliveryMinutes: z.number().int().min(0).max(600).nullable(),
       charges: z.array(z.strictObject({ fromSubtotal: rupees, fee: rupees })),
     }),
   ),
 });
 
 export async function configureRestaurant(raw: unknown) {
-  const { branch, hours, deliveryZones, ...service } = schema.parse(raw);
+  const { branch, hours, coverage, deliveryZones, ...service } = schema.parse(raw);
   const change = configChange.parse({
     service,
+    ...(coverage !== undefined && { coverage }),
     hours: hours.flatMap((h) =>
       h.days.map((day) => ({ day: dayNames.indexOf(day), opensAt: h.opens, closesAt: h.closes })),
     ),

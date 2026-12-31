@@ -7,13 +7,13 @@ import { button } from "@/components/ui/button";
 import { PageIntro } from "@/components/ui/page-intro";
 import { site } from "@/config/site";
 import { api, type ApiResult } from "@/lib/api";
-import { isFinished, paymentStatusLabels, statusLabels, useOrderToken } from "@/lib/orders";
+import { isFinished, paymentStatusLabels, trackingLabel, useOrderToken } from "@/lib/orders";
 import { paymentLabels } from "@/lib/payment";
 import { formatPrice } from "@/lib/pricing";
 import { useHydrated } from "@/lib/store";
 import type { TrackedOrder } from "@/lib/types";
 
-const POLL_MS = 20_000;
+const POLL_MS = 5_000;
 
 const time = new Intl.DateTimeFormat("en-PK", {
   timeZone: "Asia/Karachi",
@@ -26,40 +26,59 @@ const time = new Intl.DateTimeFormat("en-PK", {
 
 /** Loads the order, then keeps it current while the page is on screen. */
 function useOrder(reference: string, token: string | null) {
-  const [result, setResult] = useState<ApiResult<TrackedOrder> | null>(null);
+  const [state, setState] = useState<{
+    reference: string;
+    token: string;
+    result: ApiResult<TrackedOrder>;
+    stale: boolean;
+  } | null>(null);
   useEffect(() => {
     if (!token) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let loading = false;
+    let finished = false;
     const load = async () => {
+      if (loading || finished) return;
       clearTimeout(timer);
       if (document.visibilityState === "visible") {
+        loading = true;
         const next = await api<TrackedOrder>(`/orders/${reference}`, {
           headers: { "X-Order-Token": token },
           signal: controller.signal,
         });
+        loading = false;
         if (controller.signal.aborted) return;
-        // A dropped poll keeps the last good answer on screen.
-        setResult((last) => (next.ok || !last?.ok ? next : last));
-        if (next.ok ? isFinished(next.data.status) : next.code === "ORDER_NOT_FOUND") return;
+        finished = next.ok ? isFinished(next.data.status) : next.code === "ORDER_NOT_FOUND";
+        setState((last) => {
+          // A transient failure can keep the last verified status, but never
+          // reuse it for another order or after the server denies access.
+          if (!next.ok && next.code !== "ORDER_NOT_FOUND" && last?.reference === reference &&
+              last.token === token && last.result.ok) return { ...last, stale: true };
+          return { reference, token, result: next, stale: false };
+        });
+        if (finished) return;
       }
       timer = setTimeout(load, POLL_MS);
     };
     void load();
     document.addEventListener("visibilitychange", load);
+    window.addEventListener("online", load);
     return () => {
       controller.abort();
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", load);
+      window.removeEventListener("online", load);
     };
   }, [reference, token]);
-  return result;
+  return state?.reference === reference && state.token === token ? state : null;
 }
 
 export function OrderView({ reference }: { reference: string }) {
   const hydrated = useHydrated();
   const token = useOrderToken(reference);
-  const result = useOrder(reference, token);
+  const state = useOrder(reference, token);
+  const result = state?.result;
 
   if (hydrated && (!token || (result && !result.ok && result.code === "ORDER_NOT_FOUND"))) {
     return (
@@ -88,7 +107,7 @@ export function OrderView({ reference }: { reference: string }) {
   }
 
   const order = result.data;
-  const current = statusLabels[order.status];
+  const current = trackingLabel(order.status, order.mode);
   return (
     <>
       <PageIntro title={current.title} />
@@ -97,6 +116,11 @@ export function OrderView({ reference }: { reference: string }) {
           <div>
             <p role="status" className="text-lg">
               {current.note}
+              {state?.stale && (
+                <span className="mt-2 block text-sm text-primary">
+                  Showing the last confirmed status. Trying to reconnect…
+                </span>
+              )}
             </p>
             <p className="mt-4 text-muted">Order reference</p>
             <p className="price text-3xl text-primary">{order.reference}</p>
@@ -110,15 +134,15 @@ export function OrderView({ reference }: { reference: string }) {
               Progress
             </h2>
             <ol className="border-l border-border">
-              {order.history.map((step, i) => (
-                <li key={step.at + step.status} className="relative pb-5 pl-6 last:pb-0">
+              {order.history.map((step) => (
+                <li key={step.at + step.status} aria-current={step.status === order.status ? "step" : undefined} className="relative pb-5 pl-6 last:pb-0">
                   <span
                     aria-hidden
                     className={`absolute top-1.5 -left-[5px] size-2.5 rounded-full ${
-                      i === order.history.length - 1 ? "bg-primary" : "bg-control"
+                      step.status === order.status ? "bg-primary" : "bg-control"
                     }`}
                   />
-                  <p className="font-bold">{statusLabels[step.status].title}</p>
+                  <p className="font-bold">{trackingLabel(step.status, order.mode).title}</p>
                   <time dateTime={step.at} className="text-sm text-muted">
                     {time.format(new Date(step.at))}
                   </time>
@@ -180,7 +204,7 @@ export function OrderView({ reference }: { reference: string }) {
           <dl className="space-y-2">
             <Row label="Subtotal" value={formatPrice(order.totals.subtotal)} />
             {order.totals.discount > 0 && (
-              <Row label="Discount" value={`−${formatPrice(order.totals.discount)}`} />
+              <Row label={order.totals.discountLabel ?? "Discount"} value={`−${formatPrice(order.totals.discount)}`} />
             )}
             {order.mode === "delivery" && (
               <Row label="Delivery" value={formatPrice(order.totals.deliveryFee)} />

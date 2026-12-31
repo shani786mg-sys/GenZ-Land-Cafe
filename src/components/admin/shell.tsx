@@ -1,8 +1,8 @@
 "use client";
 
 import {
-  BarChart3, Bike, ChefHat, ChevronsLeft, ClipboardList, LayoutDashboard, LayoutGrid, Menu as MenuIcon,
-  Radio, Settings, Users, UtensilsCrossed, WifiOff, type LucideIcon,
+  Bike, ChevronsLeft, ClipboardList, ExternalLink, LayoutDashboard, Menu as MenuIcon, PanelsTopLeft, Store, Tag,
+  Users, UtensilsCrossed, WifiOff, type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -17,20 +17,18 @@ import { iconButton } from "@/components/ui/button";
 import { Logo } from "@/components/ui/logo";
 import { Sheet } from "@/components/ui/sheet";
 import { refreshLive, useLive } from "@/lib/admin/live";
-import { adminPages, type AdminHref } from "@/lib/admin/nav";
+import { sectionsFor, type SectionLabel } from "@/lib/admin/nav";
 import { createStore } from "@/lib/store";
 
-const icons: Record<AdminHref, LucideIcon> = {
-  "/admin": LayoutDashboard,
-  "/admin/live": Radio,
-  "/admin/orders": ClipboardList,
-  "/admin/kitchen": ChefHat,
-  "/admin/menu": UtensilsCrossed,
-  "/admin/categories": LayoutGrid,
-  "/admin/delivery": Bike,
-  "/admin/settings": Settings,
-  "/admin/staff": Users,
-  "/admin/reports": BarChart3,
+const icons: Record<SectionLabel, LucideIcon> = {
+  Overview: LayoutDashboard,
+  "Online Orders": ClipboardList,
+  "Products & Categories": UtensilsCrossed,
+  "Deals & Promotions": Tag,
+  Customers: Users,
+  "Website Content": PanelsTopLeft,
+  "Delivery Settings": Bike,
+  "Restaurant Settings": Store,
 };
 
 const collapsed = createStore(false, { key: "genz-admin-collapsed", parse: (raw) => raw === true });
@@ -41,35 +39,58 @@ function NavLinks({ narrow = false, onNavigate }: { narrow?: boolean; onNavigate
   const waiting = useLive().orders.filter((o) => o.status === "RECEIVED").length;
   return (
     <ul className="space-y-1">
-      {adminPages
-        .filter((p) => can(p.permission))
-        .map((p) => {
-          const Icon = icons[p.href];
-          const badge = p.href === "/admin/live" && waiting > 0 ? waiting : null;
-          return (
-            <li key={p.href}>
-              <Link
-                href={p.href}
-                onClick={onNavigate}
-                aria-current={pathname === p.href ? "page" : undefined}
-                title={narrow ? p.label : undefined}
-                className={`relative flex min-h-11 items-center gap-3 rounded-sm font-semibold text-muted transition-colors hover:bg-foreground/5 hover:text-foreground aria-[current]:bg-primary aria-[current]:text-background ${narrow ? "justify-center" : "px-3"}`}
-              >
-                <Icon size={20} className="shrink-0" aria-hidden />
-                <span className={narrow ? "sr-only" : "truncate"}>{p.label}</span>
-                {badge && (
-                  <span
-                    className={`rounded-full bg-primary px-1.5 text-center text-xs leading-5 font-extrabold text-background in-aria-[current]:bg-background in-aria-[current]:text-primary ${narrow ? "absolute top-0 right-0.5" : "ml-auto min-w-5"}`}
-                  >
-                    {badge}
-                    <span className="sr-only"> new</span>
-                  </span>
-                )}
-              </Link>
-            </li>
-          );
-        })}
+      {sectionsFor(can).map(({ label, pages }) => {
+        const Icon = icons[label];
+        const badge = label === "Online Orders" && waiting > 0 ? waiting : null;
+        const here = pages.some((p) => p.href === pathname);
+        return (
+          <li key={label}>
+            <Link
+              href={pages[0]!.href}
+              onClick={onNavigate}
+              aria-current={here ? (pages[0]!.href === pathname ? "page" : "true") : undefined}
+              title={narrow ? label : undefined}
+              className={`relative flex min-h-11 items-center gap-3 rounded-sm font-semibold text-muted transition-colors hover:bg-foreground/5 hover:text-foreground aria-[current]:bg-primary aria-[current]:text-background ${narrow ? "justify-center" : "px-3"}`}
+            >
+              <Icon size={20} className="shrink-0" aria-hidden />
+              <span className={narrow ? "sr-only" : "truncate"}>{label}</span>
+              {badge && (
+                <span
+                  className={`rounded-full bg-primary px-1.5 text-center text-xs leading-5 font-extrabold text-background in-aria-[current]:bg-background in-aria-[current]:text-primary ${narrow ? "absolute top-0 right-0.5" : "ml-auto min-w-5"}`}
+                >
+                  {badge}
+                  <span className="sr-only"> new</span>
+                </span>
+              )}
+            </Link>
+          </li>
+        );
+      })}
     </ul>
+  );
+}
+
+/** The pages inside the current section, when there is more than one to choose. */
+function SectionTabs() {
+  const pathname = usePathname();
+  const section = sectionsFor(useCan()).find((s) => s.pages.some((p) => p.href === pathname));
+  if (!section || section.pages.length < 2) return null;
+  return (
+    <nav aria-label={section.label} className="mb-6 border-b border-border">
+      <ul className="-mb-px flex gap-6">
+        {section.pages.map((p) => (
+          <li key={p.href}>
+            <Link
+              href={p.href}
+              aria-current={pathname === p.href ? "page" : undefined}
+              className="inline-flex min-h-11 items-center border-b-2 border-transparent font-semibold whitespace-nowrap text-muted transition-colors hover:text-foreground aria-[current]:border-primary aria-[current]:text-foreground"
+            >
+              {p.label}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </nav>
   );
 }
 
@@ -96,12 +117,12 @@ export function PortalShell({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-svh flex-1">
       <aside
-        className={`sticky top-0 hidden h-svh shrink-0 flex-col border-r border-border bg-surface transition-[width] duration-200 lg:flex ${narrow ? "w-17" : "w-60"}`}
+        className={`sticky top-0 hidden h-svh shrink-0 flex-col border-r border-border bg-surface transition-[width] duration-200 lg:flex ${narrow ? "w-17" : "w-64"}`}
       >
         <Link href="/admin" className="flex h-16 shrink-0 items-center justify-center border-b border-border px-2">
           <Logo className={narrow ? "h-9" : "h-12"} eager />
         </Link>
-        <nav aria-label="Staff portal" className="flex-1 overflow-y-auto p-3">
+        <nav aria-label="Website admin" className="flex-1 overflow-y-auto p-3">
           <NavLinks narrow={narrow} />
         </nav>
         <button
@@ -118,8 +139,8 @@ export function PortalShell({ children }: { children: ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="sticky top-0 z-30">
           <ConnectionWarning />
-          <header className="flex h-16 items-center justify-between gap-2 border-b border-border bg-background px-3 sm:px-6">
-            <div className="flex items-center gap-2">
+          <header className="flex h-16 items-center justify-between gap-2 border-b border-border bg-background px-3 max-[22.5rem]:gap-0 max-[22.5rem]:px-1 sm:px-6">
+            <div className="flex items-center gap-2 max-[22.5rem]:gap-1">
               <button
                 type="button"
                 onClick={() => setMenuOpen(true)}
@@ -131,7 +152,17 @@ export function PortalShell({ children }: { children: ReactNode }) {
               </button>
               <OrderingStatus />
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 max-[22.5rem]:gap-0">
+              <a
+                href="/"
+                target="_blank"
+                rel="noopener"
+                className="inline-flex min-h-11 items-center gap-2 rounded-sm px-3 text-sm font-semibold whitespace-nowrap text-muted hover:text-primary max-md:hidden"
+              >
+                View website
+                <ExternalLink size={16} aria-hidden />
+                <span className="sr-only">(new tab)</span>
+              </a>
               <SoundButton />
               <AlertsMenu />
               <AccountMenu />
@@ -139,13 +170,14 @@ export function PortalShell({ children }: { children: ReactNode }) {
           </header>
         </div>
         <main id="main" className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:py-8">
+          <SectionTabs />
           {children}
         </main>
       </div>
 
       {menuOpen && (
-        <Sheet title="Staff portal" side="full" onClose={() => setMenuOpen(false)}>
-          <nav aria-label="Staff portal" className="overflow-y-auto p-3">
+        <Sheet title="Website admin" side="full" onClose={() => setMenuOpen(false)}>
+          <nav aria-label="Website admin" className="overflow-y-auto p-3">
             <NavLinks onNavigate={() => setMenuOpen(false)} />
           </nav>
         </Sheet>

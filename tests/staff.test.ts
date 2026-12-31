@@ -2,14 +2,17 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { GET as getMe } from "@/app/api/v1/admin/me/route";
 import { GET as getSwitch, PATCH as setSwitch } from "@/app/api/v1/admin/ordering/route";
 import { GET as listOrders } from "@/app/api/v1/admin/orders/route";
+import { POST as searchOrders } from "@/app/api/v1/admin/orders/search/route";
 import { GET as getOrder } from "@/app/api/v1/admin/orders/[id]/route";
 import { PATCH as setPayment } from "@/app/api/v1/admin/orders/[id]/payment/route";
 import { PATCH as setStatus } from "@/app/api/v1/admin/orders/[id]/status/route";
 import { PATCH as setAvailability } from "@/app/api/v1/admin/products/[id]/availability/route";
 import { GET as authGet, POST as authPost } from "@/app/api/auth/[...all]/route";
-import type { FulfilmentMode, OrderStatus } from "@/lib/types";
+import { orderStatuses, type FulfilmentMode, type OrderStatus } from "@/lib/types";
 import { db } from "@/server/db";
 import { permissionFor } from "@/server/order-status";
+import { applyVerifiedPosStatus } from "@/server/order-transitions";
+import { orderToken, trackByPhone, trackByToken } from "@/server/orders";
 import type { RoleKey } from "@/server/permissions";
 import { deliveryOrder, freshIp, openRestaurant, params, PASSWORD, post, read, request, resetDatabase, signIn } from "./helpers";
 
@@ -119,7 +122,8 @@ describe("order workflow", () => {
   it("runs a delivery from received to completed and records who did what", async () => {
     expect((await move("ORDER_MANAGER", "RECEIVED", "ACCEPTED")).status).toBe(200);
     expect((await move("KITCHEN_STAFF", "ACCEPTED", "PREPARING")).status).toBe(200);
-    expect((await move("DELIVERY_MANAGER", "PREPARING", "OUT_FOR_DELIVERY")).status).toBe(200);
+    expect((await move("KITCHEN_STAFF", "PREPARING", "READY")).status).toBe(200);
+    expect((await move("DELIVERY_MANAGER", "READY", "OUT_FOR_DELIVERY")).status).toBe(200);
     const done = await move("DELIVERY_MANAGER", "OUT_FOR_DELIVERY", "COMPLETED");
     expect(done.data).toMatchObject({ status: "COMPLETED", nextStatuses: [], payment: { status: "PENDING" } });
     const history = await db().orderStatusHistory.findMany({ where: { orderId: id }, orderBy: { createdAt: "asc" }, include: { changedBy: true } });
@@ -127,28 +131,67 @@ describe("order workflow", () => {
       [null, "RECEIVED", null],
       ["RECEIVED", "ACCEPTED", "ORDER_MANAGER"],
       ["ACCEPTED", "PREPARING", "KITCHEN_STAFF"],
-      ["PREPARING", "OUT_FOR_DELIVERY", "DELIVERY_MANAGER"],
+      ["PREPARING", "READY", "KITCHEN_STAFF"],
+      ["READY", "OUT_FOR_DELIVERY", "DELIVERY_MANAGER"],
       ["OUT_FOR_DELIVERY", "COMPLETED", "DELIVERY_MANAGER"],
     ]);
-    expect(await db().activityLog.count({ where: { entityId: id, action: "order.status" } })).toBe(4);
+    expect(await db().activityLog.count({ where: { entityId: id, action: "order.status" } })).toBe(5);
+    const tracked = await trackByToken(done.data.reference, orderToken(id));
+    expect(tracked.status).toBe("COMPLETED");
+    expect(tracked.history).toEqual(history.map((h) => ({ status: h.toStatus, at: h.createdAt.toISOString() })));
   });
 
   it("allows exactly the approved transitions", () => {
-    const all: OrderStatus[] = ["RECEIVED", "ACCEPTED", "PREPARING", "READY_FOR_PICKUP", "OUT_FOR_DELIVERY", "COMPLETED", "REJECTED", "CANCELLED"];
+    const all = orderStatuses;
     const allowed = (mode: FulfilmentMode) =>
       all.flatMap((from) => all.filter((to) => permissionFor(from, to, mode)).map((to) => `${from}>${to}`));
-    const shared = ["RECEIVED>ACCEPTED", "RECEIVED>REJECTED", "RECEIVED>CANCELLED", "ACCEPTED>PREPARING", "ACCEPTED>CANCELLED", "PREPARING>CANCELLED", "READY_FOR_PICKUP>COMPLETED", "READY_FOR_PICKUP>CANCELLED", "OUT_FOR_DELIVERY>COMPLETED", "OUT_FOR_DELIVERY>CANCELLED"];
-    expect(allowed("delivery").sort()).toEqual([...shared, "PREPARING>OUT_FOR_DELIVERY"].sort());
-    expect(allowed("pickup").sort()).toEqual([...shared, "PREPARING>READY_FOR_PICKUP"].sort());
+    const shared = [
+      "RECEIVED>ACCEPTED", "RECEIVED>REJECTED", "RECEIVED>CANCELLED", "ACCEPTED>PREPARING",
+      "ACCEPTED>CANCELLED", "PREPARING>CANCELLED", "PREPARING>READY", "READY>CANCELLED",
+    ];
+    expect(allowed("delivery").sort()).toEqual([
+      ...shared, "READY>OUT_FOR_DELIVERY", "OUT_FOR_DELIVERY>COMPLETED", "OUT_FOR_DELIVERY>CANCELLED",
+    ].sort());
+    expect(allowed("pickup").sort()).toEqual([...shared, "READY>COMPLETED"].sort());
   });
 
   it("refuses skipped steps, wrong modes and finished orders", async () => {
     expect((await move("SUPER_ADMIN", "RECEIVED", "COMPLETED")).error.code).toBe("INVALID_TRANSITION");
     await move("SUPER_ADMIN", "RECEIVED", "ACCEPTED");
     await move("SUPER_ADMIN", "ACCEPTED", "PREPARING");
-    expect((await move("SUPER_ADMIN", "PREPARING", "READY_FOR_PICKUP")).error.code).toBe("INVALID_TRANSITION");
+    expect((await move("SUPER_ADMIN", "PREPARING", "OUT_FOR_DELIVERY")).error.code).toBe("INVALID_TRANSITION");
     expect((await move("SUPER_ADMIN", "PREPARING", "CANCELLED")).data.payment.status).toBe("CANCELLED");
     expect((await move("SUPER_ADMIN", "CANCELLED", "ACCEPTED")).error.code).toBe("INVALID_TRANSITION");
+  });
+
+  it("deduplicates verified POS events, rejects conflicts, and keeps staff metadata private", async () => {
+    const event = {
+      orderId: id, eventId: `test:${id}`,
+      change: { expectedStatus: "RECEIVED", status: "ACCEPTED", note: "Internal note" },
+    } as const;
+    const spoof = await setStatus(patch(staff.ORDER_MANAGER, { ...event.change, posEventId: event.eventId }), params({ id }));
+    expect(spoof.status).toBe(422);
+    const results = await Promise.all([applyVerifiedPosStatus(event), applyVerifiedPosStatus(event)]);
+    expect(results.map((r) => r.replayed).sort()).toEqual([false, true]);
+    const staffView = (await read(await getOrder(request("/", { headers: staff.ORDER_MANAGER }), params({ id })))).data;
+    expect(staffView.history.at(-1)).toMatchObject({ by: "External POS", note: "Internal note" });
+    expect(staffView.items[0]).toMatchObject({ unitPrice: 19_900, lineTotal: 59_700 });
+    const { order } = await trackByPhone(staffView.reference, staffView.customer.phone);
+    expect(order.status).toBe("ACCEPTED");
+    expect(order.history).toHaveLength(2);
+    expect(order.history.at(-1)).toEqual({ status: "ACCEPTED", at: staffView.history.at(-1).at });
+    await expect(applyVerifiedPosStatus({
+      ...event, change: { expectedStatus: "ACCEPTED", status: "PREPARING" },
+    })).rejects.toMatchObject({ code: "EVENT_CONFLICT" });
+    await expect(applyVerifiedPosStatus({
+      ...event, eventId: "test:skip", change: { expectedStatus: "ACCEPTED", status: "READY" },
+    })).rejects.toMatchObject({ code: "INVALID_TRANSITION" });
+    expect((await move("ORDER_MANAGER", "ACCEPTED", "CANCELLED")).status).toBe(200);
+    expect(await applyVerifiedPosStatus(event)).toEqual({ replayed: true });
+    const final = await trackByToken(staffView.reference, orderToken(id));
+    expect(final.status).toBe("CANCELLED");
+    expect(final.history.map((h) => h.status)).toEqual(["RECEIVED", "ACCEPTED", "CANCELLED"]);
+    expect(await db().activityLog.count({ where: { entityId: id, action: "order.status" } })).toBe(2);
   });
 
   it("lets only one of two staff members win", async () => {
@@ -179,6 +222,33 @@ describe("order workflow", () => {
     expect(first.orders[0].id).toBe(id);
     expect(second.orders[0].id).not.toBe(id);
     expect((await list("status=REJECTED&limit=5")).orders.every((o: { status: string }) => o.status === "REJECTED")).toBe(true);
+  });
+
+  it("finds orders by customer, type and day in Lahore", async () => {
+    const find = async (body: object, who = staff.ORDER_MANAGER) =>
+      (await read(await searchOrders(request("/", { headers: who, body: { limit: 100, ...body } }), {}))).data.orders.map(
+        (o: { reference: string }) => o.reference,
+      );
+    const customer = { name: "Zainab Finder", phone: "0321 7654321" };
+    const delivery = (await post({ ...deliveryOrder, customer })).data.reference;
+    const pickup = (
+      await post({ ...deliveryOrder, customer, mode: "pickup", zoneId: null, address: "", paymentMethod: "CASH_AT_PICKUP", expectedTotal: 59_700 })
+    ).data.reference;
+
+    expect(await find({ q: "zainab" })).toEqual([pickup, delivery]);
+    for (const q of ["0321 7654321", "+92 321 7654321", "7654321"]) expect(await find({ q })).toEqual([pickup, delivery]);
+    expect(await find({ q: delivery.toLowerCase() })).toEqual([delivery]);
+    expect(await find({ q: "zainab", mode: "delivery" })).toEqual([delivery]);
+    expect(await find({ q: "zainab", mode: "pickup" })).toEqual([pickup]);
+    // Kitchen staff can't see customers, so they can't look them up either.
+    expect(await find({ q: "zainab" }, staff.KITCHEN_STAFF)).toEqual([]);
+
+    // Just before and just after midnight in Lahore, which is 19:00 UTC
+    await db().$executeRaw`UPDATE orders SET placed_at = '2026-03-09T18:59:59Z' WHERE reference = ${delivery}`;
+    await db().$executeRaw`UPDATE orders SET placed_at = '2026-03-09T19:00:00Z' WHERE reference = ${pickup}`;
+    expect(await find({ from: "2026-03-09", to: "2026-03-09" })).toEqual([delivery]);
+    expect(await find({ from: "2026-03-10", to: "2026-03-10" })).toEqual([pickup]);
+    expect(await find({ from: "2026-03-09", to: "2026-03-10" })).toEqual([pickup, delivery]);
   });
 
   it("marks items sold out for customers", async () => {

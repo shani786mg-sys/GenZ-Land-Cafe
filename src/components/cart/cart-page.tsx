@@ -14,7 +14,7 @@ import { useHydrated } from "@/lib/store";
 
 export function CartPage() {
   const hydrated = useHydrated();
-  const { lines, subtotal } = useCart();
+  const { lines, subtotal, discount } = useCart();
   const { mode } = usePreferences();
   useQuote(lines, mode, useDeliveryZone()?.id ?? null);
 
@@ -49,7 +49,7 @@ export function CartPage() {
       </section>
       <aside className="h-fit space-y-6 rounded-md bg-surface p-5 lg:sticky lg:top-28">
         <OrderPreferencesForm layout="stacked" />
-        <OrderTotals subtotal={subtotal} />
+        <OrderTotals subtotal={subtotal} discount={discount} />
         <Link href="/checkout" className={button("primary", "lg", "w-full")}>
           Proceed to checkout
         </Link>

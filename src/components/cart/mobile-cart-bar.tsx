@@ -10,7 +10,7 @@ import { formatPrice } from "@/lib/pricing";
 /** Slides in when the first item lands and out when the cart empties. */
 export function MobileCartBar() {
   const pathname = usePathname();
-  const { count, subtotal } = useArrivedCart();
+  const { count, subtotal, discount } = useArrivedCart();
   const open = count > 0;
 
   if (pathname === "/cart" || pathname === "/checkout") return null;
@@ -41,8 +41,9 @@ export function MobileCartBar() {
           <span className="min-w-0 flex-1 leading-tight">
             <span className="block text-sm font-semibold">
               <Ticker value={count} /> {count === 1 ? "item" : "items"}
+              {discount > 0 && `, ${formatPrice(discount)} off`}
             </span>
-            <Ticker value={subtotal} format={formatPrice} className="price text-lg" />
+            <Ticker value={subtotal - discount} format={formatPrice} className="price text-lg" />
           </span>
           <span className="flex items-center gap-1 font-bold">
             View Cart

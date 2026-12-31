@@ -14,6 +14,8 @@ import { db, type Tx } from "@/server/db";
 import { env } from "@/server/env";
 import { ApiError, notFound } from "@/server/http";
 import { canMovePayment, nextStatuses, permissionFor } from "@/server/order-status";
+import { commitStaffStatus } from "@/server/order-transitions";
+import { partName } from "@/server/menu";
 import { priceCart } from "@/server/quote";
 import type { OrderInput } from "@/server/schemas";
 
@@ -137,7 +139,7 @@ async function createOnce(
       // Counted in the same statement that checks the limit, so it can't be overrun.
       const claimed = await tx.$executeRaw`
         UPDATE promo_codes SET used_count = used_count + 1
-        WHERE id = ${promo.id}::uuid AND active
+        WHERE id = ${promo.id}::uuid AND active AND archived_at IS NULL
           AND (usage_limit IS NULL OR used_count < usage_limit)`;
       const used = await tx.promoRedemption.count({
         where: { promoCodeId: promo.id, customerId: customer.id },
@@ -149,6 +151,7 @@ async function createOnce(
     const order = await tx.order.create({
       data: {
         reference: newReference(),
+        source: "ONLINE",
         branchId: branch.id,
         customerId: customer.id,
         fulfilment: input.mode === "pickup" ? "PICKUP" : "DELIVERY",
@@ -158,10 +161,13 @@ async function createOnce(
         deliveryZoneName: zone?.name,
         addressLine: zone && input.address,
         addressDetails: zone && (input.addressDetails || null),
+        deliveryLatitude: zone && ordering.info.coverage ? input.location?.latitude : null,
+        deliveryLongitude: zone && ordering.info.coverage ? input.location?.longitude : null,
         instructions: input.instructions || null,
         currency: "PKR",
         subtotalMinor: subtotal,
         discountMinor: discount,
+        discountLabel: quote.discount?.label,
         deliveryFeeMinor: deliveryFee,
         totalMinor: total,
         estimatedMinutes: quote.estimatedMinutes,
@@ -200,7 +206,7 @@ function snapshot(
     productId: row.id,
     variantId: variant?.id,
     productName: row.name,
-    categoryName: row.category.itemLabel,
+    categoryName: row.category?.itemLabel ?? "Combo",
     variantName: variant?.name,
     variantDetail: variant?.detail,
     unitPriceMinor: quoted.unitPrice,
@@ -215,10 +221,10 @@ function snapshot(
           name: addOn.name,
           priceMinor: addOn.priceMinor,
         })),
-        ...row.components.map(({ component, quantity }) => ({
+        ...row.components.map((part) => ({
           kind: "INCLUDED" as const,
-          name: component.name,
-          quantity,
+          name: partName(part),
+          quantity: part.quantity,
         })),
       ],
     },
@@ -251,16 +257,22 @@ export async function placeOrder(
 
 // ---------- Tracking ----------
 
+// Prisma may read the order and its relations in separate statements. Keep
+// the status, history and payment on the same side of a concurrent transition.
+const readSnapshot = <T>(read: (tx: Tx) => Promise<T>) =>
+  db().$transaction(read, { isolationLevel: "RepeatableRead" });
+
+const historyOrder = [{ createdAt: "asc" }, { id: "asc" }] satisfies Prisma.OrderStatusHistoryOrderByWithRelationInput[];
 const orderInclude = {
   items: { orderBy: { position: "asc" }, include: { customizations: true } },
-  history: { orderBy: { createdAt: "asc" } },
+  history: { orderBy: historyOrder },
   payments: { orderBy: { createdAt: "desc" }, take: 1 },
 } satisfies Prisma.OrderInclude;
 type OrderRow = Prisma.OrderGetPayload<{ include: typeof orderInclude }>;
 
 const staffInclude = {
   ...orderInclude,
-  history: { orderBy: { createdAt: "asc" }, include: { changedBy: { select: { name: true } } } },
+  history: { orderBy: historyOrder, include: { changedBy: { select: { name: true } } } },
 } satisfies Prisma.OrderInclude;
 type StaffRow = Prisma.OrderGetPayload<{ include: typeof staffInclude }>;
 
@@ -293,6 +305,7 @@ function toTracked(order: OrderRow): TrackedOrder {
     totals: {
       subtotal: order.subtotalMinor,
       discount: order.discountMinor,
+      discountLabel: order.discountLabel,
       deliveryFee: order.deliveryFeeMinor,
       total: order.totalMinor,
     },
@@ -306,13 +319,13 @@ const noSuchOrder = () =>
   new ApiError(404, "ORDER_NOT_FOUND", "We couldn't find an order with those details.");
 
 export async function trackByToken(reference: string, token: string): Promise<TrackedOrder> {
-  const order = await db().order.findUnique({ where: { reference }, include: orderInclude });
+  const order = await readSnapshot((tx) => tx.order.findUnique({ where: { reference }, include: orderInclude }));
   if (!order || !tokenMatches(order.id, token)) throw noSuchOrder();
   return toTracked(order);
 }
 
 export async function trackByPhone(reference: string, phone: string) {
-  const order = await db().order.findUnique({ where: { reference }, include: orderInclude });
+  const order = await readSnapshot((tx) => tx.order.findUnique({ where: { reference }, include: orderInclude }));
   if (!order || order.customerPhone !== phone) throw noSuchOrder();
   return { order: toTracked(order), token: orderToken(order.id) };
 }
@@ -321,7 +334,7 @@ export async function trackByPhone(reference: string, phone: string) {
 
 /** Roles that can't see amounts only cook, so they only get orders to cook. */
 const COOKING: OrderStatus[] = ["ACCEPTED", "PREPARING"];
-const OPEN: OrderStatus[] = ["RECEIVED", ...COOKING, "READY_FOR_PICKUP", "OUT_FOR_DELIVERY"];
+const OPEN: OrderStatus[] = ["RECEIVED", ...COOKING, "READY", "OUT_FOR_DELIVERY"];
 
 const visible = (admin: Admin, wanted?: OrderStatus[]): OrderStatus[] | undefined =>
   admin.permissions.has("orders.amounts")
@@ -353,8 +366,9 @@ function matching(admin: Admin, q: string | undefined): Prisma.OrderWhereInput {
 }
 
 export async function listOrders(admin: Admin, filter: OrderFilter) {
-  const rows = await db().order.findMany({
+  const rows = await readSnapshot((tx) => tx.order.findMany({
     where: {
+      source: "ONLINE",
       status: { in: visible(admin, filter.status && [filter.status]) },
       fulfilment: filter.mode && (filter.mode === "pickup" ? "PICKUP" : "DELIVERY"),
       placedAt: {
@@ -368,7 +382,7 @@ export async function listOrders(admin: Admin, filter: OrderFilter) {
     take: filter.limit + 1,
     ...(filter.cursor && { cursor: { id: filter.cursor }, skip: 1 }),
     include: staffInclude,
-  });
+  }));
   const page = rows.slice(0, filter.limit);
   return {
     orders: page.map((o) => toStaffOrder(o, admin)),
@@ -378,12 +392,12 @@ export async function listOrders(admin: Admin, filter: OrderFilter) {
 
 /** Every unfinished order, longest wait first. */
 export async function listOpenOrders(admin: Admin): Promise<StaffOrder[]> {
-  const rows = await db().order.findMany({
-    where: { status: { in: visible(admin, OPEN) } },
+  const rows = await readSnapshot((tx) => tx.order.findMany({
+    where: { source: "ONLINE", status: { in: visible(admin, OPEN) } },
     orderBy: { placedAt: "asc" },
     take: 300,
     include: staffInclude,
-  });
+  }));
   return rows.map((o) => toStaffOrder(o, admin));
 }
 
@@ -397,21 +411,24 @@ function toStaffOrder(order: StaffRow, admin: Admin): StaffOrder {
   return {
     id: order.id,
     ...tracked,
-    items: items.map((i) => ({ ...i, lineTotal: amounts ? i.lineTotal : null })),
+    items: items.map((i, index) => ({
+      ...i,
+      unitPrice: amounts ? order.items[index]!.unitPriceMinor : null,
+      lineTotal: amounts ? i.lineTotal : null,
+    })),
     totals: amounts ? totals : null,
     payment: amounts ? payment : null,
     history: order.history.map((h) => ({
       status: h.toStatus,
       at: h.createdAt.toISOString(),
-      by: h.changedBy?.name ?? null,
+      by: h.posEventId ? "External POS" : (h.changedBy?.name ?? null),
       note: customers ? h.note : null,
     })),
     instructions: showNote ? order.instructions : null,
     hiddenNote: !showNote && order.instructions !== null,
     acknowledged: order.acknowledgedAt !== null,
     readyAt: order.readyAt?.toISOString() ?? null,
-    canMarkReady:
-      order.status === "PREPARING" && !order.readyAt && admin.permissions.has("orders.prepare"),
+    canMarkReady: order.status === "PREPARING" && admin.permissions.has("orders.prepare"),
     nextStatuses: nextStatuses(order.status, tracked.mode).filter((to) => {
       const needed = permissionFor(order.status, to, tracked.mode);
       return needed !== null && admin.permissions.has(needed);
@@ -422,6 +439,9 @@ function toStaffOrder(order: StaffRow, admin: Admin): StaffOrder {
           phone: order.customerPhone,
           address: order.addressLine,
           addressDetails: order.addressDetails,
+          location: order.deliveryLatitude !== null && order.deliveryLongitude !== null
+            ? { latitude: order.deliveryLatitude, longitude: order.deliveryLongitude }
+            : null,
           removed: order.anonymizedAt !== null,
         }
       : null,
@@ -429,7 +449,7 @@ function toStaffOrder(order: StaffRow, admin: Admin): StaffOrder {
 }
 
 export async function getStaffOrder(admin: Admin, id: string): Promise<StaffOrder> {
-  const order = await db().order.findUnique({ where: { id }, include: staffInclude });
+  const order = await readSnapshot((tx) => tx.order.findUnique({ where: { id }, include: staffInclude }));
   if (!order) throw notFound("That order");
   return toStaffOrder(order, admin);
 }
@@ -450,81 +470,12 @@ export async function changeOrderStatus(
   id: string,
   change: { status: OrderStatus; expectedStatus: OrderStatus; note?: string },
 ) {
-  await db().$transaction(async (tx) => {
-    const order = await tx.order.findUnique({ where: { id } });
-    if (!order) throw notFound("That order");
-    if (order.status !== change.expectedStatus)
-      throw new ApiError(409, "STATUS_CONFLICT", "Someone else already updated this order.", {
-        status: order.status,
-      });
-
-    const needed = permissionFor(order.status, change.status, mode(order.fulfilment));
-    if (!needed)
-      throw new ApiError(
-        409,
-        "INVALID_TRANSITION",
-        `An order can't go from ${order.status} to ${change.status}.`,
-        { allowed: nextStatuses(order.status, mode(order.fulfilment)) },
-      );
-    if (!admin.permissions.has(needed))
-      throw new ApiError(403, "FORBIDDEN", "Your role can't make this change.");
-
-    // Only one of two simultaneous updates can match the old status.
-    const { count } = await tx.order.updateMany({
-      where: { id, status: order.status },
-      data: {
-        status: change.status,
-        ...(change.status === "READY_FOR_PICKUP" && { readyAt: new Date() }),
-        // Answering an order also counts as having seen it.
-        ...(order.status === "RECEIVED" &&
-          !order.acknowledgedAt && { acknowledgedAt: new Date(), acknowledgedById: admin.id }),
-      },
-    });
-    if (count === 0)
-      throw new ApiError(409, "STATUS_CONFLICT", "Someone else already updated this order.");
-
-    await tx.orderStatusHistory.create({
-      data: {
-        orderId: id,
-        fromStatus: order.status,
-        toStatus: change.status,
-        changedById: admin.id,
-        note: change.note || null,
-      },
-    });
-    if (change.status === "REJECTED" || change.status === "CANCELLED") {
-      // Money already taken stays PAID until a refund is actually recorded.
-      await tx.payment.updateMany({
-        where: { orderId: id, status: { in: ["PENDING", "FAILED"] } },
-        data: { status: "CANCELLED" },
-      });
-    }
-    await log(tx, admin, "order.status", id, { from: order.status, to: change.status });
-  });
+  await commitStaffStatus(admin, id, change);
   return getStaffOrder(admin, id);
 }
 
-/**
- * The kitchen is done. A pickup moves on to READY_FOR_PICKUP. A delivery stays
- * PREPARING for the customer until it leaves, and is flagged ready for dispatch.
- */
-export async function markReady(admin: Admin, id: string) {
-  const order = await db().order.findUnique({ where: { id } });
-  if (!order) throw notFound("That order");
-  if (order.fulfilment === "PICKUP")
-    return changeOrderStatus(admin, id, { status: "READY_FOR_PICKUP", expectedStatus: "PREPARING" });
-  await db().$transaction(async (tx) => {
-    const { count } = await tx.order.updateMany({
-      where: { id, status: "PREPARING", readyAt: null },
-      data: { readyAt: new Date() },
-    });
-    if (count === 0)
-      throw new ApiError(409, "STATUS_CONFLICT", "Someone else already updated this order.", {
-        status: order.status,
-      });
-    await log(tx, admin, "order.ready", id, {});
-  });
-  return getStaffOrder(admin, id);
+export function markReady(admin: Admin, id: string) {
+  return changeOrderStatus(admin, id, { status: "READY", expectedStatus: "PREPARING" });
 }
 
 /** Stops the new-order alert for everyone. The first person to open it counts. */

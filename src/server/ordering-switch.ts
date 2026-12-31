@@ -9,6 +9,7 @@ import { loadOrdering, type OrderingState } from "@/server/ordering";
 export function toControl({ info, missing, branch, enabled }: OrderingState): OrderingControl {
   return {
     enabled,
+    developmentOnly: info.developmentOnly,
     live: info.live,
     missing,
     pauseMessage: info.pauseMessage,

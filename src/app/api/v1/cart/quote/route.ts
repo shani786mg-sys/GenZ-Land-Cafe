@@ -9,6 +9,10 @@ import { quoteSchema } from "@/server/schemas";
  */
 export const POST = route(async (request) => {
   await rateLimit({ action: "quote", subject: clientIp(request), max: 240, windowSeconds: 60 });
-  const { quote } = await priceCart(await readJson(request, quoteSchema));
+  const input = await readJson(request, quoteSchema);
+  // Tighter, so codes can't be found by guessing.
+  if (input.promoCode)
+    await rateLimit({ action: "promo", subject: clientIp(request), max: 30, windowSeconds: 60 });
+  const { quote } = await priceCart(input);
   return ok(quote);
 });

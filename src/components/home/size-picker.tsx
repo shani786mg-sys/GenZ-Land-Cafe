@@ -9,15 +9,21 @@ import { button } from "@/components/ui/button";
 import { formatPrice } from "@/lib/pricing";
 import type { Product } from "@/lib/types";
 
-/** Sizes and lowest prices come straight from the catalog. */
-const sizesOf = (pizzas: Product[]) =>
-  (pizzas[0]?.variants ?? []).map((variant) => ({
-    ...variant,
-    inches: Number.parseInt(variant.detail ?? "", 10),
-    from: Math.min(
-      ...pizzas.flatMap((p) => p.variants.filter((v) => v.id === variant.id).map((v) => v.price)),
-    ),
-  }));
+/**
+ * Sizes and lowest prices come straight from the catalog. A size without a
+ * measurement in inches can't be drawn to scale, so it is left out.
+ */
+function sizesOf(pizzas: Product[]) {
+  const all = pizzas.filter((p) => p.type === "size").flatMap((p) => p.variants);
+  return [...new Map(all.map((v) => [v.id, v])).values()]
+    .map((variant) => ({
+      ...variant,
+      inches: Number.parseFloat(variant.detail ?? ""),
+      from: Math.min(...all.filter((v) => v.id === variant.id).map((v) => v.price)),
+    }))
+    .filter((s) => s.inches > 0)
+    .sort((a, b) => a.inches - b.inches);
+}
 
 /** The pizza is drawn to scale for the size picked. */
 export function SizePicker() {
@@ -25,8 +31,8 @@ export function SizePicker() {
   const largest = Math.max(...sizes.map((s) => s.inches));
   const name = useId();
   const [selected, setSelected] = useState(sizes.at(-1)?.id);
-  const size = sizes.find((s) => s.id === selected);
-  if (!size) return null;
+  const size = sizes.find((s) => s.id === selected) ?? sizes.at(-1);
+  if (!size || sizes.length < 2) return null;
 
   return (
     <section aria-labelledby="size-title" className="overflow-hidden">
@@ -39,7 +45,10 @@ export function SizePicker() {
           </h2>
           <fieldset className="mt-6 max-w-lg">
             <legend className="mb-3 text-lg text-muted">Classic pizzas, shown to scale</legend>
-            <div className="grid grid-cols-3 gap-2">
+            <div
+              className="grid gap-2"
+              style={{ gridTemplateColumns: `repeat(${sizes.length === 4 ? 2 : Math.min(sizes.length, 3)}, minmax(0, 1fr))` }}
+            >
               {sizes.map((s) => (
                 <label
                   key={s.id}
@@ -49,7 +58,7 @@ export function SizePicker() {
                     type="radio"
                     name={name}
                     value={s.id}
-                    checked={selected === s.id}
+                    checked={size.id === s.id}
                     onChange={() => setSelected(s.id)}
                     className="absolute inset-0 appearance-none opacity-0"
                   />

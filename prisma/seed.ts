@@ -93,7 +93,7 @@ export async function seed({ resetMenu = false } = {}) {
           await tx.productVariant.upsert({
             where: { productId_code: { productId: product.id, code: v.code } },
             create: { productId: product.id, code: v.code, displayOrder: i + 1, ...variant },
-            update: resetMenu ? variant : {},
+            update: resetMenu ? { ...variant, active: true } : {},
           });
         }
         const alt = productPhotos[p.slug];

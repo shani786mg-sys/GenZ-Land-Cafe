@@ -7,6 +7,7 @@ import { db, type Tx } from "@/server/db";
 import { ApiError } from "@/server/http";
 import { loadOrdering } from "@/server/ordering";
 import { toControl } from "@/server/ordering-switch";
+import { coordinates } from "@/server/schemas";
 
 // ---------- Rules ----------
 
@@ -27,6 +28,7 @@ const service = z.strictObject({
   pickupEnabled: z.boolean(),
   preparationMinutes: minutes,
 });
+const coverage = coordinates.extend({ radiusKm: z.number().positive().max(500) }).nullable();
 
 /** Two shifts clash when one opens before the other has closed, on any day. */
 function clash(shifts: Shift[]): Shift | undefined {
@@ -59,7 +61,7 @@ const zones = z
       id: z.string().max(80).regex(/^[a-z0-9-]+$/, "use lower-case letters, numbers and dashes").optional(),
       name: z.string().trim().min(2, "Name the area.").max(80),
       minimumOrder: rupees,
-      deliveryMinutes: minutes,
+      deliveryMinutes: z.number().int().min(0).max(600).nullable(),
       charges: z
         .array(z.strictObject({ from: rupees, fee: rupees }))
         .min(1, "Add a delivery charge.")
@@ -92,7 +94,7 @@ const policies = z.strictObject({
 
 /** Each part is saved as a whole. Parts left out stay as they are. */
 export const configChange = z
-  .strictObject({ service, hours, zones, policies })
+  .strictObject({ service, coverage, hours, zones, policies })
   .partial()
   .refine((c) => Object.values(c).some((v) => v !== undefined), "Nothing to change.");
 export type ConfigChange = z.infer<typeof configChange>;
@@ -115,6 +117,16 @@ export async function saveConfig(
     await tx.$queryRaw`SELECT 1 FROM branches WHERE id = ${branchId}::uuid FOR UPDATE`;
 
     if (change.service) await tx.branch.update({ where: { id: branchId }, data: change.service });
+    if (change.coverage !== undefined) {
+      await tx.branch.update({
+        where: { id: branchId },
+        data: {
+          latitude: change.coverage?.latitude ?? null,
+          longitude: change.coverage?.longitude ?? null,
+          deliveryRadiusKm: change.coverage?.radiusKm ?? null,
+        },
+      });
+    }
     if (change.hours) {
       await tx.branchHours.deleteMany({ where: { branchId } });
       await tx.branchHours.createMany({
@@ -173,8 +185,9 @@ export async function getSettings(): Promise<Settings> {
   const state = await loadOrdering();
   const { branch } = state;
   const settings = await db().restaurantSettings.findUnique({ where: { id: 1 } });
-  const withoutPhoto = await db().product.count({ where: { active: true, images: { none: {} } } });
+  const withoutPhoto = await db().product.count({ where: { active: true, categoryId: { not: null }, images: { none: {} } } });
   const config: RestaurantConfig = {
+    coverage: state.info.coverage,
     service: {
       deliveryEnabled: !!branch?.deliveryEnabled,
       pickupEnabled: !!branch?.pickupEnabled,

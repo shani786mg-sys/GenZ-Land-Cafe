@@ -1,22 +1,34 @@
 "use client";
 
-import { Pencil, Star } from "lucide-react";
+import { ArchiveRestore, ArrowDown, ArrowUp, Pencil, Plus, Star } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useCan } from "@/components/admin/admin-context";
 import { PhotoUpload } from "@/components/admin/photo-upload";
 import { ProductEditor } from "@/components/admin/product-editor";
 import { Badge, Empty, Failed, inputStyle, Loading, PageHead, Segments, Select, Switch } from "@/components/admin/ui";
-import { button } from "@/components/ui/button";
+import { button, iconButton } from "@/components/ui/button";
 import { adminApi, failure, notify, useResource } from "@/lib/admin/client";
-import type { AdminMenu, AdminProduct } from "@/lib/admin/types";
+import type { AdminCategory, AdminMenu, AdminProduct } from "@/lib/admin/types";
 import { formatPrice } from "@/lib/pricing";
 
-type Show = "all" | "no-photo" | "sold-out" | "featured";
+type Show = "all" | "no-photo" | "sold-out" | "featured" | "hidden" | "archived";
+
+/** Sold out as customers see it. What they can't see isn't sold out. */
+const soldOut = (p: AdminProduct) => p.status === "published" && !p.orderable;
+const matches: Record<Show, (p: AdminProduct) => boolean> = {
+  all: (p) => p.status !== "archived",
+  "sold-out": soldOut,
+  "no-photo": (p) => p.status !== "archived" && p.image === null,
+  featured: (p) => p.status !== "archived" && p.featured,
+  hidden: (p) => p.status === "hidden",
+  archived: (p) => p.status === "archived",
+};
 
 export function priceOf(p: AdminProduct): string {
   if (p.price !== null) return formatPrice(p.price);
   const prices = p.variants.map((v) => v.price);
+  if (prices.length === 0) return "No price";
   const [low, high] = [Math.min(...prices), Math.max(...prices)];
   return low === high ? formatPrice(low) : `${formatPrice(low)} to ${formatPrice(high)}`;
 }
@@ -29,16 +41,15 @@ export function MenuManager({ show: initial }: { show: Show }) {
   const [q, setQ] = useState("");
   const [category, setCategory] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [moving, setMoving] = useState(false);
 
   const products = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     return (data?.products ?? []).filter(
       (p) =>
         (category === "" || p.category === category) &&
-        (show === "all" ||
-          (show === "no-photo" && p.image === null) ||
-          (show === "sold-out" && !p.orderable) ||
-          (show === "featured" && p.featured)) &&
+        matches[show](p) &&
         words.every((w) => `${p.name} ${p.categoryName} ${p.description ?? ""}`.toLowerCase().includes(w)),
     );
   }, [data, q, category, show]);
@@ -46,25 +57,57 @@ export function MenuManager({ show: initial }: { show: Show }) {
   if (!data)
     return (
       <>
-        <PageHead title="Menu" />
+        <PageHead title="Products" />
         {error ? <Failed message={error} retry={reload} /> : <Loading />}
       </>
     );
 
-  const replace = (next: AdminProduct) =>
-    set({ ...data, products: data.products.map((p) => (p.id === next.id ? next : p)) });
-  const count = (test: (p: AdminProduct) => boolean) => data.products.filter(test).length;
-  const withoutPhoto = count((p) => p.image === null);
+  // A new, moved or restored item changes its place in the list, which the server knows.
+  const replace = (next: AdminProduct) => {
+    const old = data.products.find((p) => p.id === next.id);
+    if (!old || old.category !== next.category || old.status === "archived") reload();
+    set({ ...data, products: old ? data.products.map((p) => (p.id === next.id ? next : p)) : [...data.products, next] });
+  };
+  const count = (id: Show) => data.products.filter(matches[id]).length;
+  const withoutPhoto = count("no-photo");
   const slugs = data.products.map((p) => p.id);
   const edited = data.products.find((p) => p.id === editing);
+  const segment = (id: Show, label: string) => ({ id, label: `${label} (${count(id)})` });
+
+  // Positions only mean something while the whole category is in view.
+  const ordering = manage && category !== "" && show === "all" && q.trim() === "" && products.length > 1;
+  const move = async (index: number, by: -1 | 1) => {
+    const list = [...products];
+    const [item] = list.splice(index, 1);
+    if (!item) return;
+    list.splice(index + by, 0, item);
+    setMoving(true);
+    const result = await adminApi<AdminMenu>("/products/order", {
+      method: "PUT",
+      body: { category, ids: list.map((p) => p.id) },
+    });
+    setMoving(false);
+    if (!result.ok) {
+      notify(failure(result), "bad");
+      return reload();
+    }
+    set(result.data);
+    notify(`${item.name} moved.`);
+  };
 
   return (
     <>
-      <PageHead title="Menu">
+      <PageHead title="Products">
         {can("orders.prepare") && !can("orders.amounts") && (
           <Link href="/admin/kitchen" className={button("outline", "sm")}>
             Back to the kitchen
           </Link>
+        )}
+        {manage && (
+          <button type="button" onClick={() => setAdding(true)} className={button("primary", "sm")}>
+            <Plus size={18} aria-hidden />
+            Add product
+          </button>
         )}
       </PageHead>
       <div className="mb-5 flex flex-wrap items-center gap-3">
@@ -81,6 +124,7 @@ export function MenuManager({ show: initial }: { show: Show }) {
           {data.categories.map((c) => (
             <option key={c.slug} value={c.slug}>
               {c.name}
+              {c.status !== "published" && ` (${c.status})`}
             </option>
           ))}
         </Select>
@@ -90,12 +134,14 @@ export function MenuManager({ show: initial }: { show: Show }) {
             value={show}
             onChange={setShow}
             options={[
-              { id: "all", label: `All (${data.products.length})` },
-              { id: "sold-out", label: `Sold out (${count((p) => !p.orderable)})` },
+              segment("all", "All"),
+              segment("sold-out", "Sold out"),
               ...(manage
                 ? [
-                    { id: "no-photo" as const, label: `No photo (${withoutPhoto})` },
-                    { id: "featured" as const, label: `Featured (${count((p) => p.featured)})` },
+                    segment("featured", "Featured"),
+                    segment("no-photo", "No photo"),
+                    segment("hidden", "Hidden"),
+                    segment("archived", "Archived"),
                   ]
                 : []),
             ]}
@@ -103,6 +149,18 @@ export function MenuManager({ show: initial }: { show: Show }) {
         </div>
       </div>
 
+      {manage && show === "all" && (
+        <p className="mb-5 max-w-[75ch] text-sm text-muted">
+          {ordering
+            ? "Use the arrows to set the order customers see."
+            : "To change the order of items, choose a category and clear the search."}
+        </p>
+      )}
+      {show === "archived" && (
+        <p className="mb-5 max-w-[75ch] text-muted">
+          Customers can&apos;t see these. Restoring one brings it back hidden, so you can check it first.
+        </p>
+      )}
       {show === "no-photo" && withoutPhoto > 0 && (
         <p className="mb-5 max-w-[75ch] text-muted">
           Use a real photo of the item. A cut-out on a transparent background, 1000 × 800 pixels, matches the photos
@@ -112,7 +170,7 @@ export function MenuManager({ show: initial }: { show: Show }) {
 
       {products.length === 0 ? (
         <Empty>
-          {show === "no-photo" && withoutPhoto === 0 ? "Every item has a photo." : "Nothing on the menu matches."}
+          {show === "no-photo" && withoutPhoto === 0 ? "Every item has a photo." : "No products match."}
         </Empty>
       ) : show === "no-photo" ? (
         <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
@@ -141,14 +199,42 @@ export function MenuManager({ show: initial }: { show: Show }) {
         </ul>
       ) : (
         <ul className="divide-y divide-border rounded-md border border-border bg-surface">
-          {products.map((p) => (
-            <ProductRow key={p.id} product={p} manage={manage} onChange={replace} onEdit={() => setEditing(p.id)} />
+          {products.map((p, i) => (
+            <ProductRow
+              key={p.id}
+              product={p}
+              category={data.categories.find((c) => c.slug === p.category)}
+              manage={manage}
+              onChange={replace}
+              onEdit={() => setEditing(p.id)}
+              move={
+                ordering
+                  ? { up: i > 0 && !moving, down: i < products.length - 1 && !moving, by: (by) => void move(i, by) }
+                  : undefined
+              }
+            />
           ))}
         </ul>
       )}
 
       {edited && (
-        <ProductEditor product={edited} slugs={slugs} onChange={replace} onClose={() => setEditing(null)} />
+        <ProductEditor
+          product={edited}
+          categories={data.categories}
+          slugs={slugs}
+          onChange={replace}
+          onClose={() => setEditing(null)}
+        />
+      )}
+      {adding && (
+        <ProductEditor
+          product={null}
+          category={data.categories.some((c) => c.slug === category && c.status !== "archived") ? category : ""}
+          categories={data.categories}
+          slugs={slugs}
+          onChange={replace}
+          onClose={() => setAdding(false)}
+        />
       )}
     </>
   );
@@ -156,68 +242,117 @@ export function MenuManager({ show: initial }: { show: Show }) {
 
 function ProductRow({
   product: p,
+  category,
   manage,
   onChange,
   onEdit,
+  move,
 }: {
   product: AdminProduct;
+  category?: AdminCategory;
   manage: boolean;
   onChange: (p: AdminProduct) => void;
   onEdit: () => void;
+  /** Only while the list shows one whole category */
+  move?: { up: boolean; down: boolean; by: (by: -1 | 1) => void };
 }) {
   const [busy, setBusy] = useState(false);
 
-  const toggle = async (available: boolean, variant?: AdminProduct["variants"][number]) => {
+  const send = async (path: string, body: object, done: string) => {
     setBusy(true);
-    const result = await adminApi<{ available: boolean }>(`/products/${p.id}/availability`, {
-      method: "PATCH",
-      body: { available, variantId: variant?.id },
-    });
+    const result = await adminApi<AdminProduct>(`/products/${p.id}${path}`, { method: "PATCH", body });
     setBusy(false);
     if (!result.ok) return notify(failure(result), "bad");
-    onChange({
-      ...p,
-      available: variant ? p.available : available,
-      variants: p.variants.map((v) => (v.id === variant?.id ? { ...v, available } : v)),
-      orderable: result.data.available,
-    });
-    notify(`${variant ? `${variant.name} ` : ""}${p.name} is ${available ? "available" : "sold out"}.`);
+    onChange(result.data);
+    notify(done);
   };
+  const toggle = (available: boolean, variant?: AdminProduct["variants"][number]) =>
+    send(
+      "/availability",
+      { available, variantId: variant?.id },
+      `${variant ? `${variant.name} ` : ""}${p.name} is ${available ? "available" : "sold out"}.`,
+    );
+  const archived = p.status === "archived";
 
   return (
     <li className="px-4 py-3">
-      <div className="flex items-center gap-4">
-        <div className="relative aspect-5/4 w-16 shrink-0 overflow-hidden rounded-sm bg-background max-sm:hidden">
+      <div className="flex items-center gap-x-4 gap-y-1 max-sm:flex-wrap">
+        {move && (
+          <div className="-ml-2 flex">
+            <button type="button" disabled={!move.up} onClick={() => move.by(-1)} aria-label={`Move ${p.name} up`} className={`${iconButton} disabled:opacity-30`}>
+              <ArrowUp size={18} aria-hidden />
+            </button>
+            <button type="button" disabled={!move.down} onClick={() => move.by(1)} aria-label={`Move ${p.name} down`} className={`${iconButton} disabled:opacity-30`}>
+              <ArrowDown size={18} aria-hidden />
+            </button>
+          </div>
+        )}
+        <div className={`relative aspect-5/4 w-16 shrink-0 overflow-hidden rounded-sm bg-background max-sm:hidden ${p.status === "published" ? "" : "opacity-60"}`}>
           {p.image && (
             // Small previews of our own files
             // eslint-disable-next-line @next/next/no-img-element
             <img src={p.image} alt="" loading="lazy" className="absolute inset-0 size-full object-contain" />
           )}
         </div>
-        <div className="min-w-0 flex-1">
+        <div className={`min-w-0 flex-1 ${move ? "max-sm:order-first max-sm:basis-full" : ""}`}>
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="font-bold">{p.name}</span>
-            {p.featured && <Star size={15} className="fill-primary text-primary" aria-label="Featured" />}
-            {!p.orderable && <Badge tone="bad">Sold out</Badge>}
-            {manage && !p.image && <Badge>No photo</Badge>}
+            {p.featured && <Star size={15} className="fill-primary text-primary sm:hidden" aria-label="Featured" />}
+            {p.status === "hidden" && <Badge>Hidden</Badge>}
+            {soldOut(p) && <Badge tone="bad">Sold out</Badge>}
+            {manage && !archived && !p.image && <Badge>No photo</Badge>}
           </p>
           <p className="text-sm text-muted">
             {p.categoryName}, <span className="text-foreground tabular-nums">{priceOf(p)}</span>
           </p>
-          {p.available && !p.orderable && p.variants.every((v) => v.available) && (
-            <p className="text-sm text-muted">Something it includes, or its category, isn&apos;t available.</p>
+          {!archived && category && category.status !== "published" ? (
+            <p className="text-sm text-muted">
+              Customers can&apos;t see it because {category.name} is {category.status}.
+            </p>
+          ) : (
+            soldOut(p) &&
+            p.available &&
+            p.type === "combo" && <p className="text-sm text-muted">Something it includes isn&apos;t available.</p>
           )}
         </div>
-        <Switch label={`${p.name} available`} checked={p.available} disabled={busy} onChange={(on) => void toggle(on)} />
-        {manage && (
-          <button type="button" onClick={onEdit} aria-label={`Edit ${p.name}`} className={button("outline", "sm", "px-3")}>
-            <Pencil size={16} aria-hidden />
-            <span className="max-sm:sr-only">Edit</span>
+        {archived ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void send("", { archived: false }, `${p.name} is restored, hidden for now.`)}
+            aria-label={`Restore ${p.name}`}
+            className={button("outline", "sm", "px-3")}
+          >
+            <ArchiveRestore size={16} aria-hidden />
+            Restore
           </button>
+        ) : (
+          <div className="flex items-center gap-2 max-sm:ml-auto sm:gap-4">
+            {manage && (
+              <button
+                type="button"
+                aria-pressed={p.featured}
+                aria-label={`Feature ${p.name}`}
+                title={p.featured ? "Featured on the homepage" : "Feature on the homepage"}
+                disabled={busy}
+                onClick={() => void send("", { featured: !p.featured }, `${p.name} is ${p.featured ? "no longer featured" : "featured"}.`)}
+                className={`${iconButton} max-sm:hidden`}
+              >
+                <Star size={18} className={p.featured ? "fill-primary text-primary" : "text-muted"} aria-hidden />
+              </button>
+            )}
+            <Switch label={`${p.name} available`} checked={p.available} disabled={busy} onChange={(on) => void toggle(on)} />
+            {manage && (
+              <button type="button" onClick={onEdit} aria-label={`Edit ${p.name}`} className={button("outline", "sm", "px-3")}>
+                <Pencil size={16} aria-hidden />
+                <span className="max-sm:sr-only">Edit</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
-      {p.variants.length > 1 && (
-        <ul className="mt-1 flex flex-wrap gap-x-6 sm:pl-20">
+      {!archived && p.variants.length > 1 && (
+        <ul className={`mt-1 flex flex-wrap gap-x-6 ${move ? "sm:pl-42" : "sm:pl-20"}`}>
           {p.variants.map((v) => (
             <li key={v.id} className="flex items-center gap-1">
               <Switch

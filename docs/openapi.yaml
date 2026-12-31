@@ -33,7 +33,7 @@ paths:
       tags: [Menu]
       summary: Live menu and ordering setup in one uncached read
       responses:
-        "200": { description: "Categories, products, deals and ordering info" }
+        "200": { description: "Categories, products, deals, whether promo codes are accepted, when a deal next starts or ends, and ordering info" }
   /categories:
     get:
       tags: [Menu]
@@ -91,15 +91,18 @@ paths:
   /deals:
     get:
       tags: [Menu]
-      summary: Approved deals running now. Empty until the café approves one.
+      summary: Deals running now. Empty unless the café has switched one on.
       responses:
-        "200": { description: Deals with their product }
+        "200":
+          description: |
+            Combos carry `productId` and `regularPrice`, what their parts cost one by one. Discounts carry
+            `value` (percent or paisa) and `productIds`, where null means off the whole order.
   /ordering/status:
     get:
       tags: [Ordering]
       summary: Whether orders are open, hours, areas, charges and payment methods
       responses:
-        "200": { description: Ordering info with `openNow` and `nextOpening` }
+        "200": { description: "Ordering info with `live`, `openNow`, `nextOpening`, `developmentOnly` and nullable `coverage` (latitude, longitude, radiusKm)." }
   /delivery/validate:
     post:
       tags: [Ordering]
@@ -114,11 +117,12 @@ paths:
               required: [zoneId]
               properties:
                 zoneId: { type: string }
+                location: { $ref: "#/components/schemas/DeliveryPin" }
                 subtotal: { $ref: "#/components/schemas/Paisa" }
       responses:
         "200": { description: "The zone and, with a subtotal, its `deliveryFee` and `meetsMinimum`" }
         "422":
-          description: "`ZONE_UNSUPPORTED` or `DELIVERY_UNAVAILABLE`"
+          description: "`ZONE_UNSUPPORTED`, `LOCATION_REQUIRED` or `DELIVERY_UNAVAILABLE`"
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   /cart/quote:
     post:
@@ -137,6 +141,7 @@ paths:
               properties:
                 mode: { $ref: "#/components/schemas/Mode" }
                 zoneId: { type: [string, "null"] }
+                location: { $ref: "#/components/schemas/DeliveryPin" }
                 items: { $ref: "#/components/schemas/Items" }
                 promoCode: { type: string }
       responses:
@@ -178,6 +183,7 @@ paths:
                     phone: { type: string, description: "Pakistani mobile in any usual form. Saved as +923XXXXXXXXX.", example: 0300 1234567 }
                 mode: { $ref: "#/components/schemas/Mode" }
                 zoneId: { type: [string, "null"], description: Required for delivery }
+                location: { $ref: "#/components/schemas/DeliveryPin" }
                 address: { type: string, maxLength: 160, description: Required for delivery }
                 addressDetails: { type: string, maxLength: 120 }
                 instructions: { type: string, maxLength: 200 }
@@ -268,7 +274,7 @@ paths:
       summary: Orders, newest first
       description: |
         Needs `orders.read`. `customer` is null without `customers.read`. Without `orders.amounts` (kitchen) only
-        ACCEPTED and PREPARING orders are listed, and `totals`, `payment` and line totals are null.
+        ACCEPTED and PREPARING orders are listed, and `totals`, `payment`, `unitPrice` and `lineTotal` are null.
       parameters:
         - { name: status, in: query, schema: { $ref: "#/components/schemas/OrderStatus" } }
         - { name: mode, in: query, schema: { $ref: "#/components/schemas/Mode" } }
@@ -300,10 +306,10 @@ paths:
         |---|---|---|
         | RECEIVED | ACCEPTED, REJECTED | orders.accept |
         | ACCEPTED | PREPARING | orders.prepare |
-        | PREPARING | READY_FOR_PICKUP (pickup) | orders.prepare |
-        | PREPARING | OUT_FOR_DELIVERY (delivery) | orders.dispatch |
-        | READY_FOR_PICKUP, OUT_FOR_DELIVERY | COMPLETED | orders.complete |
-        | Any accepted, unfinished status | CANCELLED | orders.cancel |
+        | PREPARING | READY | orders.prepare |
+        | READY | OUT_FOR_DELIVERY (delivery) | orders.dispatch |
+        | READY (pickup), OUT_FOR_DELIVERY (delivery) | COMPLETED | orders.complete |
+        | Any unfinished status | CANCELLED | orders.cancel |
 
         REJECTED and CANCELLED need a `note` of 3 characters or more. It is for staff only and permanent.
       requestBody:
@@ -312,6 +318,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [status, expectedStatus]
               properties:
                 status: { $ref: "#/components/schemas/OrderStatus" }
@@ -366,7 +373,7 @@ paths:
       tags: [Staff]
       security: [{ staffSession: [] }]
       summary: Mark food as ready
-      description: Needs `orders.prepare`. A pickup moves to READY_FOR_PICKUP. A delivery stays PREPARING with `readyAt` set, until it is dispatched.
+      description: Needs `orders.prepare`. Moves a PREPARING order to READY, recording the same status and time in staff and customer history. Deliveries still require dispatch.
       responses:
         "200": { description: "Updated order" }
         "403": { $ref: "#/components/responses/Error" }
@@ -454,8 +461,11 @@ paths:
     get:
       tags: [Staff]
       security: [{ staffSession: [] }]
-      summary: Open orders by stage and today's completed sales
-      description: Needs `orders.amounts`. Open order amounts are kept apart from completed sales.
+      summary: Figures for the admin dashboard
+      description: >-
+        Needs `orders.amounts`. Open order amounts are kept apart from completed sales. `sales` also needs
+        `reports.read`, `customers` needs `customers.read`, `website` needs `menu.manage` and `setup` needs
+        `settings.manage`. Each is null without it.
       responses:
         "200": { description: "Live figures" }
         "401": { $ref: "#/components/responses/Error" }
@@ -464,8 +474,14 @@ paths:
     get:
       tags: [Staff]
       security: [{ staffSession: [] }]
-      summary: Sales and orders for a range of days
-      description: Needs `reports.read`. A sale counts on the Lahore day the order was completed. A year at most.
+      summary: Online sales and orders for a range of days
+      description: >-
+        Needs `reports.read`. Only web checkouts count, regardless of who updates their status.
+        Inclusive Lahore days, up to a year. `placedByMode` counts all placements;
+        `modes`, `bestSellers` and sales use the completion date. `averageOrderValue` is
+        completed sales divided by completions in paisa, null with no completions.
+        Cancellations and rejections use their own event dates. `hours` contains elapsed
+        hourly sales and placements for a single day, otherwise an empty list.
       parameters:
         - { name: from, in: query, required: true, schema: { type: string, format: date } }
         - { name: to, in: query, required: true, schema: { type: string, format: date } }
@@ -484,30 +500,70 @@ paths:
         "200": { description: "`{ categories, products }`" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
-  /admin/products/{id}:
-    parameters: [{ $ref: "#/components/parameters/ProductId" }]
-    patch:
+  /admin/products:
+    post:
       tags: [Staff]
       security: [{ staffSession: [] }]
-      summary: Change a name, description, price or featured mark
-      description: Needs `menu.manage`. Orders already placed keep their prices.
+      summary: Add a product, hidden until it is shown
+      description: Needs `menu.manage`. The id is made from the name once and never changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/ProductFields" }
+                - { type: object, required: [name, category, pricing] }
+      responses:
+        "201": { description: "The new product" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/products/order:
+    put:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Set the order of the items in one category
+      description: Needs `menu.manage`. Takes every item of the category that isn't archived, once each.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              additionalProperties: false
+              required: [category, ids]
               properties:
-                name: { type: string, minLength: 2, maxLength: 80 }
-                description: { type: [string, "null"], maxLength: 300 }
-                featured: { type: boolean }
-                price: { type: integer, minimum: 100, multipleOf: 100, description: Only for items without variants }
-                variants: { type: array, items: { type: object, required: [id, price], properties: { id: { type: string }, price: { type: integer, minimum: 100, multipleOf: 100 } } } }
+                category: { type: string }
+                ids: { type: array, items: { type: string } }
+      responses:
+        "200": { description: "The whole menu" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/products/{id}:
+    parameters: [{ $ref: "#/components/parameters/ProductId" }]
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Edit, show, hide, archive or restore a product
+      description: Needs `menu.manage`. Orders already placed keep their names and prices.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/ProductFields" }
+                - type: object
+                  properties:
+                    active: { type: boolean, description: Whether customers can see it }
+                    archived: { type: boolean, description: "`false` restores it, hidden" }
       responses:
         "200": { description: "Updated product" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /admin/products/{id}/image:
     parameters: [{ $ref: "#/components/parameters/ProductId" }]
@@ -539,6 +595,28 @@ paths:
         "200": { description: "Updated product" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /admin/categories:
+    post:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Add a category, hidden until it has a photo and is shown
+      description: Needs `menu.manage`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, itemLabel]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 80 }
+                itemLabel: { type: string, minLength: 2, maxLength: 40 }
+      responses:
+        "201": { description: "The new category" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
   /admin/categories/order:
     put:
       tags: [Staff]
@@ -563,8 +641,8 @@ paths:
     patch:
       tags: [Staff]
       security: [{ staffSession: [] }]
-      summary: Rename, hide or show a category
-      description: Needs `menu.manage`. Hiding a category also stops its items being ordered.
+      summary: Rename, show, hide, archive or restore a category
+      description: Needs `menu.manage`. Hiding or archiving one also stops its items being ordered. It needs a photo to be shown.
       requestBody:
         required: true
         content:
@@ -576,6 +654,7 @@ paths:
                 name: { type: string, minLength: 2, maxLength: 80 }
                 itemLabel: { type: string, minLength: 2, maxLength: 40 }
                 active: { type: boolean }
+                archived: { type: boolean, description: "`false` restores it, hidden" }
       responses:
         "200": { description: "The whole menu" }
         "403": { $ref: "#/components/responses/Error" }
@@ -601,6 +680,121 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/deals:
+    get:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Every deal and promo code, including ended and archived ones
+      description: |
+        Needs `menu.manage`.
+      responses:
+        "200": { description: "`{ deals, codes }`" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Add a deal, switched off
+      description: |
+        Needs `menu.manage`. A combo must cost less than its parts (`NOT_A_DEAL`). An amount off chosen
+        products must be less than the cheapest of them (`TOO_MUCH_OFF`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DealDetails" }
+      responses:
+        "201": { description: "The new deal" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/deals/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Change, switch on or off, archive or restore a deal
+      description: |
+        Needs `menu.manage`. A combo stays a combo. One whose end has passed can't be switched on (`ENDED`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, properties: { details: { $ref: "#/components/schemas/DealDetails" }, active: { type: boolean }, archived: { type: boolean, description: "`false` restores it, switched off" } } }
+      responses:
+        "200": { description: "The deal" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/deals/{id}/image:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    put:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Replace the deal picture
+      description: |
+        Needs `menu.manage`. Stored in the database as WebP, never cropped.
+      requestBody:
+        required: true
+        description: The image file itself, 4 MB at most and 400 pixels or more on each side
+        content:
+          image/jpeg: {}
+          image/png: {}
+          image/webp: {}
+          image/avif: {}
+      responses:
+        "200": { description: "The deal" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Remove the deal picture
+      description: |
+        Needs `menu.manage`.
+      responses:
+        "200": { description: "The deal" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/promo-codes:
+    post:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Add a promo code, switched off
+      description: |
+        Needs `menu.manage`. The code can't be changed later, and an archived code can't be reused.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, required: [code, details], properties: { code: { type: string, minLength: 3, maxLength: 40 }, details: { $ref: "#/components/schemas/PromoCodeDetails" } } }
+      responses:
+        "201": { description: "The new code" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /admin/promo-codes/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    patch:
+      tags: [Staff]
+      security: [{ staffSession: [] }]
+      summary: Change, switch on or off, archive or restore a promo code
+      description: |
+        Needs `menu.manage`. `usageLimit` can't go below the times it has been used.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false, properties: { details: { $ref: "#/components/schemas/PromoCodeDetails" }, active: { type: boolean }, archived: { type: boolean } } }
+      responses:
+        "200": { description: "The code" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
   /admin/settings:
     get:
@@ -629,6 +823,14 @@ paths:
               additionalProperties: false
               properties:
                 service: { type: object, required: [deliveryEnabled, pickupEnabled, preparationMinutes], properties: { deliveryEnabled: { type: boolean }, pickupEnabled: { type: boolean }, preparationMinutes: { type: [integer, "null"] } } }
+                coverage:
+                  type: [object, "null"]
+                  description: "Straight-line delivery limit from the café pin. Null restores zone-only delivery."
+                  required: [latitude, longitude, radiusKm]
+                  properties:
+                    latitude: { type: number, minimum: -90, maximum: 90 }
+                    longitude: { type: number, minimum: -180, maximum: 180 }
+                    radiusKm: { type: number, exclusiveMinimum: 0, maximum: 500 }
                 hours: { type: array, items: { type: object, required: [day, opensAt, closesAt], properties: { day: { type: integer, minimum: 0, maximum: 6, description: 0 is Sunday }, opensAt: { type: integer }, closesAt: { type: integer } } } }
                 zones: { type: array, items: { type: object, required: [name, minimumOrder, deliveryMinutes, charges], properties: { id: { type: string }, name: { type: string }, minimumOrder: { $ref: "#/components/schemas/Paisa" }, deliveryMinutes: { type: [integer, "null"] }, charges: { type: array, items: { type: object, properties: { from: { $ref: "#/components/schemas/Paisa" }, fee: { $ref: "#/components/schemas/Paisa" } } } } } } }
                 policies: { type: object, required: [cancellationPolicy, refundPolicy, retentionDays], properties: { cancellationPolicy: { type: [string, "null"] }, refundPolicy: { type: [string, "null"] }, retentionDays: { type: [integer, "null"], minimum: 7, maximum: 3650 } } }
@@ -764,9 +966,94 @@ components:
       description: Refused
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   schemas:
+    DealDetails:
+      oneOf: [{ $ref: "#/components/schemas/ComboDetails" }, { $ref: "#/components/schemas/DiscountDetails" }]
+    ComboDetails:
+      type: object
+      additionalProperties: false
+      required: [kind, title, description, price, items, startsAt, endsAt]
+      properties:
+        kind: { const: combo }
+        title: { type: string, minLength: 2, maxLength: 80 }
+        description: { type: [string, "null"], maxLength: 300 }
+        price: { $ref: "#/components/schemas/Paisa" }
+        items: { type: array, minItems: 1, maxItems: 12, items: { type: object, required: [productId, variantId, quantity], properties: { productId: { type: string }, variantId: { type: [string, "null"] }, quantity: { type: integer, minimum: 1, maximum: 20 } } } }
+        startsAt: { type: [string, "null"], format: date-time }
+        endsAt: { type: [string, "null"], format: date-time }
+    DiscountDetails:
+      type: object
+      additionalProperties: false
+      required: [kind, title, description, value, productIds, minSubtotal, maxDiscount, startsAt, endsAt]
+      properties:
+        kind: { enum: [percent, fixed] }
+        title: { type: string, minLength: 2, maxLength: 80 }
+        description: { type: [string, "null"], maxLength: 300 }
+        value: { type: integer, description: "Whole percent from 1 to 90, or paisa in whole rupees" }
+        productIds: { type: [array, "null"], items: { type: string }, description: "null is the whole menu" }
+        minSubtotal: { $ref: "#/components/schemas/Paisa" }
+        maxDiscount: { type: [integer, "null"], description: "Only for a percentage off the order" }
+        startsAt: { type: [string, "null"], format: date-time }
+        endsAt: { type: [string, "null"], format: date-time }
+    PromoCodeDetails:
+      type: object
+      additionalProperties: false
+      required: [kind, value, productIds, minSubtotal, maxDiscount, usageLimit, perCustomerLimit, startsAt, endsAt]
+      properties:
+        kind: { enum: [percent, fixed] }
+        value: { type: integer, description: "Whole percent from 1 to 90, or paisa in whole rupees" }
+        productIds: { type: [array, "null"], items: { type: string }, description: "null is the whole menu" }
+        minSubtotal: { $ref: "#/components/schemas/Paisa" }
+        maxDiscount: { type: [integer, "null"], description: "Only for a percentage off the order" }
+        startsAt: { type: [string, "null"], format: date-time }
+        endsAt: { type: [string, "null"], format: date-time }
+        usageLimit: { type: [integer, "null"], minimum: 1 }
+        perCustomerLimit: { type: [integer, "null"], minimum: 1 }
+    ProductFields:
+      type: object
+      properties:
+        name: { type: string, minLength: 2, maxLength: 80 }
+        category: { type: string, description: The category's slug }
+        description: { type: [string, "null"], maxLength: 300 }
+        serving: { type: [string, "null"], maxLength: 40 }
+        featured: { type: boolean }
+        pricing:
+          description: One price, or the full list of options in display order. An option left out is removed.
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, price]
+              properties:
+                kind: { const: single }
+                price: { type: integer, minimum: 100, multipleOf: 100 }
+            - type: object
+              additionalProperties: false
+              required: [kind, options]
+              properties:
+                kind: { enum: [size, portion] }
+                options:
+                  type: array
+                  minItems: 2
+                  maxItems: 12
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [name, price]
+                    properties:
+                      id: { type: string, description: Only for an option that already exists }
+                      name: { type: string, minLength: 1, maxLength: 30 }
+                      detail: { type: [string, "null"], maxLength: 30 }
+                      price: { type: integer, minimum: 100, multipleOf: 100 }
     Paisa: { type: integer, minimum: 0, example: 19900 }
     Mode: { type: string, enum: [delivery, pickup] }
-    OrderStatus: { type: string, enum: [RECEIVED, ACCEPTED, PREPARING, READY_FOR_PICKUP, OUT_FOR_DELIVERY, COMPLETED, REJECTED, CANCELLED] }
+    DeliveryPin:
+      type: object
+      description: Required for delivery when the branch has radius coverage. Checked again on placement.
+      required: [latitude, longitude]
+      additionalProperties: false
+      properties:
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+    OrderStatus: { type: string, enum: [RECEIVED, ACCEPTED, PREPARING, READY, OUT_FOR_DELIVERY, COMPLETED, REJECTED, CANCELLED] }
     Error:
       type: object
       required: [error]
@@ -825,6 +1112,7 @@ components:
       properties:
         subtotal: { $ref: "#/components/schemas/Paisa" }
         discount: { $ref: "#/components/schemas/Paisa" }
+        discountLabel: { type: [string, "null"], description: "Orders only: what the discount was for" }
         deliveryFee: { type: [integer, "null"], description: null while the charge is unknown }
         total: { $ref: "#/components/schemas/Paisa" }
     Quote:

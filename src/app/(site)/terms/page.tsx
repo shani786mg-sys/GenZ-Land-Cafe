@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { LegalPage } from "@/components/ui/legal-page";
+import { LegalPage, type LegalSection } from "@/components/ui/legal-page";
 import { site } from "@/config/site";
 import { pageMetadata } from "@/lib/metadata";
 import { getPolicies } from "@/server/restaurant-config";
@@ -10,7 +10,24 @@ export const metadata: Metadata = pageMetadata({
   path: "/terms",
 });
 
-const paragraphs = (text: string) => text.split("\n").filter((line) => line.trim() !== "");
+/** Optional Markdown-style headings; all other content stays plain text. */
+function policySections(text: string | null, fallback: string): LegalSection[] {
+  const sections: LegalSection[] = [];
+  let section: LegalSection = { heading: fallback, body: [] };
+  for (const line of (text ?? "").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const heading = /^#{1,2}\s+(.+)$/.exec(trimmed)?.[1];
+    if (heading) {
+      if (section.body.length) sections.push(section);
+      section = { heading, body: [] };
+    } else {
+      section.body.push(trimmed);
+    }
+  }
+  if (section.body.length) sections.push(section);
+  return sections;
+}
 
 /** Cancellation and refund terms appear once the café has saved them in the portal. */
 export default async function TermsPage() {
@@ -18,7 +35,6 @@ export default async function TermsPage() {
   const missing = [
     !cancellationPolicy && "cancellations",
     !refundPolicy && "refunds",
-    "delivery",
   ].filter((m) => typeof m === "string");
   return (
     <LegalPage
@@ -49,16 +65,14 @@ export default async function TermsPage() {
             "This website does not list allergens. If you have an allergy or dietary requirement, speak to the café before you order.",
           ],
         },
-        ...(cancellationPolicy ? [{ heading: "Cancellations", body: paragraphs(cancellationPolicy) }] : []),
-        ...(refundPolicy ? [{ heading: "Refunds", body: paragraphs(refundPolicy) }] : []),
-        {
-          heading: missing.length === 3 ? "Cancellations, refunds and delivery" : "Not published yet",
-          body: [
-            missing.length === 3
-              ? "The café has not published terms for these yet. Call before you order if you need to know."
-              : `The café has not published terms for ${missing.join(" or ")} yet. Call before you order if you need to know.`,
-          ],
-        },
+        ...policySections(cancellationPolicy, "Cancellations"),
+        ...policySections(refundPolicy, "Refunds"),
+        ...(missing.length
+          ? [{
+              heading: "Not published yet",
+              body: [`The café has not published terms for ${missing.join(" or ")} yet. Call before you order if you need to know.`],
+            }]
+          : []),
         {
           heading: "Questions",
           body: [`Call ${site.name} on ${site.phone.display}.`],

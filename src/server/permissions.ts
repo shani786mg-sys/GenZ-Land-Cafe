@@ -10,7 +10,7 @@ export const permissions = {
   "orders.cancel": "Cancel accepted orders",
   "payments.update": "Record payments and refunds",
   "menu.availability": "Mark items sold out or available",
-  "menu.manage": "Edit names, prices, photos and categories",
+  "menu.manage": "Edit names, prices, photos, categories, deals and promo codes",
   "ordering.manage": "Turn online ordering on or off",
   "settings.manage": "Edit hours, delivery areas and policies",
   "reports.read": "See sales and reports",

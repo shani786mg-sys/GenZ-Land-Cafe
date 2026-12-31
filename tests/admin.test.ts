@@ -11,12 +11,15 @@ import { POST as search } from "@/app/api/v1/admin/orders/search/route";
 import { PATCH as setCategory } from "@/app/api/v1/admin/categories/[slug]/route";
 import { PUT as setCategoryImage } from "@/app/api/v1/admin/categories/[slug]/image/route";
 import { PUT as setCategoryOrder } from "@/app/api/v1/admin/categories/order/route";
+import { POST as addCategory } from "@/app/api/v1/admin/categories/route";
 import { GET as menu } from "@/app/api/v1/admin/menu/route";
 import { PATCH as setOrdering } from "@/app/api/v1/admin/ordering/route";
 import { GET as overview } from "@/app/api/v1/admin/overview/route";
 import { PATCH as setAvailability } from "@/app/api/v1/admin/products/[id]/availability/route";
 import { DELETE as removeImage, PUT as setImage } from "@/app/api/v1/admin/products/[id]/image/route";
 import { PATCH as setProduct } from "@/app/api/v1/admin/products/[id]/route";
+import { PUT as setProductOrder } from "@/app/api/v1/admin/products/order/route";
+import { POST as addProduct } from "@/app/api/v1/admin/products/route";
 import { GET as report } from "@/app/api/v1/admin/reports/route";
 import { GET as settings, PATCH as setSettings } from "@/app/api/v1/admin/settings/route";
 import { POST as setupPassword } from "@/app/api/v1/admin/setup-password/route";
@@ -26,10 +29,11 @@ import { GET as staffList, POST as invite } from "@/app/api/v1/admin/staff/route
 import { POST as authPost } from "@/app/api/auth/[...all]/route";
 import { GET as media } from "@/app/media/[file]/route";
 import { today } from "@/lib/admin/dates";
+import { adminPages, adminSections, sectionsFor } from "@/lib/admin/nav";
 import { site } from "@/config/site";
 import { db } from "@/server/db";
 import { loadStorefront } from "@/server/menu";
-import type { RoleKey } from "@/server/permissions";
+import { roles as roleDefinitions, type RoleKey } from "@/server/permissions";
 import { runRetention } from "@/server/retention";
 import { deliveryOrder, openRestaurant, params, PASSWORD, post, read, request, resetDatabase, signIn } from "./helpers";
 
@@ -58,8 +62,9 @@ const move = async (who: RoleKey, id: string, expectedStatus: string, status: st
 const complete = async (id: string, mode: "pickup" | "delivery") => {
   await move("SUPER_ADMIN", id, "RECEIVED", "ACCEPTED");
   await move("SUPER_ADMIN", id, "ACCEPTED", "PREPARING");
-  const out = mode === "pickup" ? "READY_FOR_PICKUP" : "OUT_FOR_DELIVERY";
-  await move("SUPER_ADMIN", id, "PREPARING", out);
+  await move("SUPER_ADMIN", id, "PREPARING", "READY");
+  const out = mode === "pickup" ? "READY" : "OUT_FOR_DELIVERY";
+  if (mode === "delivery") await move("SUPER_ADMIN", id, "READY", out);
   expect((await move("SUPER_ADMIN", id, out, "COMPLETED")).status).toBe(200);
 };
 const change = async (who: RoleKey, body: unknown) => read(await setSettings(as(who, body, "PATCH"), {}));
@@ -78,6 +83,9 @@ describe("who may use what", () => {
     ["overview", ["SUPER_ADMIN", "RESTAURANT_MANAGER", "ORDER_MANAGER", "DELIVERY_MANAGER"], (h) => overview(request("/", { headers: h }), {})],
     ["reports", ["SUPER_ADMIN", "RESTAURANT_MANAGER"], (h) => report(request("/?from=2026-01-01&to=2026-01-02", { headers: h }), {})],
     ["menu", ["SUPER_ADMIN", "RESTAURANT_MANAGER", "ORDER_MANAGER", "KITCHEN_STAFF"], (h) => menu(request("/", { headers: h }), {})],
+    ["add product", ["SUPER_ADMIN", "RESTAURANT_MANAGER"], (h) => addProduct(request("/", { headers: h, body: {} }), {})],
+    ["order products", ["SUPER_ADMIN", "RESTAURANT_MANAGER"], (h) => setProductOrder(request("/", { headers: h, method: "PUT", body: {} }), {})],
+    ["add category", ["SUPER_ADMIN", "RESTAURANT_MANAGER"], (h) => addCategory(request("/", { headers: h, body: {} }), {})],
     ["edit product", ["SUPER_ADMIN", "RESTAURANT_MANAGER"], (h) => setProduct(request("/", { headers: h, method: "PATCH", body: {} }), fries)],
     ["photo", ["SUPER_ADMIN", "RESTAURANT_MANAGER"], (h) => setImage(request("/", { headers: h, method: "PUT" }), fries)],
     ["remove photo", ["SUPER_ADMIN", "RESTAURANT_MANAGER"], (h) => removeImage(request("/", { headers: h, method: "DELETE" }), params({ id: "nothing" }))],
@@ -98,6 +106,17 @@ describe("who may use what", () => {
       if (allowed.includes(role)) expect([401, 403]).not.toContain(status);
       else expect(status).toBe(403);
     }
+  });
+
+  it("gives each role only the parts of the dashboard it may see", async () => {
+    const parts = async (who: RoleKey) => {
+      const { data } = await read(await overview(as(who), {}));
+      return ["sales", "customers", "website", "setup"].filter((k) => data[k] !== null);
+    };
+    expect(await parts("SUPER_ADMIN")).toEqual(["sales", "customers", "website", "setup"]);
+    expect(await parts("RESTAURANT_MANAGER")).toEqual(["sales", "customers", "website", "setup"]);
+    expect(await parts("ORDER_MANAGER")).toEqual(["customers"]);
+    expect(await parts("DELIVERY_MANAGER")).toEqual(["customers"]);
   });
 });
 
@@ -124,7 +143,7 @@ describe("live orders", () => {
     expect(ids).not.toContain(waiting);
     expect(data.orders.find((o: { id: string }) => o.id === cooking)).toMatchObject({
       totals: null, payment: null, customer: null, instructions: null, hiddenNote: true,
-      items: [{ name: "Plain Fries", quantity: 3, lineTotal: null }],
+      items: [{ name: "Plain Fries", quantity: 3, unitPrice: null, lineTotal: null }],
     });
     expect(JSON.stringify(data)).not.toMatch(/69700|59700|1234567|Test Customer|Test Street/);
     // Asking for other statuses doesn't get round it.
@@ -151,9 +170,11 @@ describe("live orders", () => {
     const results = await Promise.all([markReady("KITCHEN_STAFF"), markReady("ORDER_MANAGER")]);
     expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
     const { data } = await read(await getOrder(as("DELIVERY_MANAGER"), params({ id })));
-    expect(data).toMatchObject({ status: "PREPARING", canMarkReady: false, nextStatuses: ["OUT_FOR_DELIVERY"] });
+    expect(data).toMatchObject({ status: "READY", canMarkReady: false, nextStatuses: ["OUT_FOR_DELIVERY"] });
     expect(data.readyAt).not.toBeNull();
-    expect((await move("DELIVERY_MANAGER", id, "PREPARING", "OUT_FOR_DELIVERY")).status).toBe(200);
+    expect(data.history.at(-1)).toMatchObject({ status: "READY", at: data.readyAt });
+    expect((await move("DELIVERY_MANAGER", id, "READY", "COMPLETED")).error.code).toBe("INVALID_TRANSITION");
+    expect((await move("DELIVERY_MANAGER", id, "READY", "OUT_FOR_DELIVERY")).status).toBe(200);
   });
 
   it("moves a pickup to ready for pickup", async () => {
@@ -161,7 +182,8 @@ describe("live orders", () => {
     await move("ORDER_MANAGER", id, "RECEIVED", "ACCEPTED");
     await move("KITCHEN_STAFF", id, "ACCEPTED", "PREPARING");
     const { data } = await read(await ready(as("KITCHEN_STAFF", undefined, "POST"), params({ id })));
-    expect(data.status).toBe("READY_FOR_PICKUP");
+    expect(data.status).toBe("READY");
+    expect((await move("SUPER_ADMIN", id, "READY", "OUT_FOR_DELIVERY")).error.code).toBe("INVALID_TRANSITION");
   });
 
   it("needs a reason to reject or cancel, and keeps it", async () => {
@@ -291,33 +313,42 @@ describe("menu", () => {
 
   it("changes prices for new orders and leaves old ones alone", async () => {
     const id = await place();
-    expect((await edit("plain-fries", { price: 25_000 })).data.price).toBe(25_000);
+    expect((await edit("plain-fries", { pricing: { kind: "single", price: 25_000 } })).data.price).toBe(25_000);
     expect((await product("plain-fries"))?.basePrice).toBe(25_000);
     expect((await post(deliveryOrder)).error.code).toBe("TOTAL_CHANGED");
     const old = await read(await getOrder(as("ORDER_MANAGER"), params({ id })));
     expect(old.data).toMatchObject({ items: [{ lineTotal: 59_700 }], totals: { total: 69_700 } });
     const entry = await db().activityLog.findFirstOrThrow({ where: { action: "menu.product" }, orderBy: { createdAt: "desc" } });
     expect(entry.metadata).toEqual({ from: { price: 19_900 }, to: { price: 25_000 } });
-    await edit("plain-fries", { price: 19_900 });
+    await edit("plain-fries", { pricing: { kind: "single", price: 19_900 } });
   });
 
   it("edits text, options and the featured mark", async () => {
     const pizza = (await loadStorefront()).products.find((p) => p.type === "size")!;
-    const [size] = pizza.variants;
-    const { data } = await edit(pizza.id, { name: "Renamed Pizza", description: "", featured: true, variants: [{ id: size!.id, price: 99_900 }] });
+    const sizes = (first: number) => ({
+      kind: "size",
+      options: pizza.variants.map((v, i) => ({ id: v.id, name: v.name, detail: v.detail, price: i === 0 ? first : v.price })),
+    });
+    const { data } = await edit(pizza.id, { name: "Renamed Pizza", description: "", featured: true, pricing: sizes(99_900) });
     expect(data).toMatchObject({ name: "Renamed Pizza", description: null, featured: true });
     expect((await product(pizza.id))?.variants[0]?.price).toBe(99_900);
-    await edit(pizza.id, { name: pizza.name, description: pizza.description, featured: pizza.featured, variants: [{ id: size!.id, price: size!.price }] });
+    await edit(pizza.id, { name: pizza.name, description: pizza.description, featured: pizza.featured, pricing: sizes(pizza.variants[0]!.price) });
+    expect(await product(pizza.id)).toEqual(pizza);
   });
 
   it("refuses bad edits", async () => {
     const pizza = (await loadStorefront()).products.find((p) => p.type === "size")!;
-    expect((await edit("plain-fries", { price: 0 })).status).toBe(422);
-    expect((await edit("plain-fries", { price: 19_950 })).status).toBe(422);
-    expect((await edit("plain-fries", { name: " " })).status).toBe(422);
-    expect((await edit("plain-fries", { slug: "other" })).status).toBe(422);
-    expect((await edit(pizza.id, { price: 10_000 })).error.code).toBe("PRICED_BY_OPTION");
-    expect((await edit(pizza.id, { variants: [{ id: "nothing", price: 10_000 }] })).status).toBe(404);
+    const single = (price: number) => ({ pricing: { kind: "single", price } });
+    const options = (list: object[]) => ({ pricing: { kind: "size", options: list } });
+    const small = { name: "Small", price: 10_000 };
+    for (const body of [
+      single(0), single(19_950), { name: " " }, { slug: "other" }, { active: true, archived: true },
+      options([small]), options([small, { ...small, name: "small" }]), options([small, { name: "", price: 10_000 }]),
+    ])
+      expect((await edit("plain-fries", body)).status).toBe(422);
+    expect((await edit(pizza.id, options([{ ...small, id: "nothing" }, { ...small, name: "Big" }]))).error.code).toBe("MENU_CHANGED");
+    expect((await edit("plain-fries", { category: "nowhere" })).status).toBe(404);
+    expect((await edit("nothing", { featured: true })).status).toBe(404);
   });
 
   it("hides a category and reorders them", async () => {
@@ -459,7 +490,74 @@ describe("staff accounts", () => {
   });
 });
 
+describe("admin menu", () => {
+  const menuFor = (role: RoleKey) =>
+    sectionsFor((p) => (roleDefinitions[role].permissions as string[]).includes(p)).map((s) => s.label);
+
+  it("shows each role only the sections it may open", () => {
+    const everything = [
+      "Overview", "Online Orders", "Products & Categories", "Deals & Promotions", "Customers",
+      "Website Content", "Delivery Settings", "Restaurant Settings",
+    ];
+    expect(menuFor("SUPER_ADMIN")).toEqual(everything);
+    expect(menuFor("RESTAURANT_MANAGER")).toEqual(everything);
+    expect(menuFor("ORDER_MANAGER")).toEqual(["Overview", "Online Orders", "Products & Categories", "Customers"]);
+    expect(menuFor("DELIVERY_MANAGER")).toEqual(["Overview", "Online Orders", "Customers"]);
+    expect(menuFor("KITCHEN_STAFF")).toEqual(["Products & Categories"]);
+  });
+
+  it("keeps every page reachable, apart from the kitchen's own screen", () => {
+    const listed: string[] = adminSections.flatMap((s) => [...s.pages]);
+    expect(adminPages.map((p) => p.href).filter((h) => !listed.includes(h))).toEqual(["/admin/kitchen"]);
+    expect(new Set(listed).size).toBe(listed.length);
+  });
+});
+
 describe("overview and reports", () => {
+  it("counts what the website shows and who has ordered", async () => {
+    const see = async () => (await read(await overview(as("SUPER_ADMIN"), {}))).data;
+    const before = await see();
+    expect(before.website).toMatchObject({ products: 45, soldOut: 0, categories: 10, hiddenCategories: 0, liveDeals: 0, activePromoCodes: 0 });
+
+    const starters = await db().product.count({ where: { active: true, category: { slug: "starters" } } });
+    await setCategory(as("SUPER_ADMIN", { active: false }, "PATCH"), params({ slug: "starters" }));
+    const burger = await db().product.findFirstOrThrow({ where: { category: { slug: "burgers" } } });
+    await db().product.update({ where: { id: burger.id }, data: { available: false } });
+    const hour = 3_600_000;
+    const [past, future] = [new Date(Date.now() - hour), new Date(Date.now() + hour)];
+    await db().deal.createMany({
+      data: [
+        { slug: "live", title: "Live", productId: burger.id, active: true },
+        { slug: "draft", title: "Draft", productId: burger.id },
+        { slug: "ended", title: "Ended", productId: burger.id, active: true, endsAt: past },
+      ],
+    });
+    await db().promoCode.createMany({
+      data: [
+        { code: "LIVE", type: "PERCENT", value: 10, active: true },
+        { code: "OFF", type: "PERCENT", value: 10 },
+        { code: "LATER", type: "PERCENT", value: 10, active: true, startsAt: future },
+        { code: "USEDUP", type: "PERCENT", value: 10, active: true, usageLimit: 1, usedCount: 1 },
+      ],
+    });
+    await db().customer.create({ data: { phone: "+923330000001", name: "Fresh Person" } });
+    await db().customer.create({ data: { phone: "+923330000002", name: "Old Person", createdAt: new Date("2025-01-01") } });
+    await db().customer.create({ data: { phone: "removed-1", name: "Removed" } });
+
+    const after = await see();
+    expect(after.website).toMatchObject({
+      products: 45 - starters, soldOut: 1, categories: 9, hiddenCategories: 1, liveDeals: 1, activePromoCodes: 1,
+    });
+    expect(after.customers).toEqual({ total: before.customers.total + 2, lastWeek: before.customers.lastWeek + 1 });
+    expect(JSON.stringify(after.customers)).not.toMatch(/Person|92333/);
+
+    await db().deal.deleteMany();
+    await db().promoCode.deleteMany();
+    await db().customer.deleteMany({ where: { orders: { none: {} } } });
+    await db().product.update({ where: { id: burger.id }, data: { available: true } });
+    await setCategory(as("SUPER_ADMIN", { active: true }, "PATCH"), params({ slug: "starters" }));
+  });
+
   it("counts only completed orders as sales", async () => {
     await db().$executeRaw`TRUNCATE orders CASCADE`;
     const [open, cancelled, delivered, collected] = [await place(), await place(), await place(), await place(pickup)];
@@ -467,12 +565,21 @@ describe("overview and reports", () => {
     await complete(delivered, "delivery");
     await complete(collected, "pickup");
     await setPayment(as("SUPER_ADMIN", { status: "PAID" }, "PATCH"), params({ id: collected }));
+    // Only the test database contains offline orders. Neither a sale nor
+    // a cancellation, refund or outstanding payment may leak into reports.
+    const offline = [await place(), await place(), await place(), await place()];
+    await complete(offline[0]!, "delivery");
+    await complete(offline[1]!, "delivery");
+    await setPayment(as("SUPER_ADMIN", { status: "PAID" }, "PATCH"), params({ id: offline[1]! }));
+    await setPayment(as("SUPER_ADMIN", { status: "REFUNDED" }, "PATCH"), params({ id: offline[1]! }));
+    await move("SUPER_ADMIN", offline[2]!, "RECEIVED", "CANCELLED", "Offline cancellation");
+    await db().order.updateMany({ where: { id: { in: offline } }, data: { source: "POS" } });
 
     const { data } = await read(await overview(as("RESTAURANT_MANAGER"), {}));
     expect(data).toMatchObject({
       open: { new: 1, accepted: 0, preparing: 0, ready: 0, outForDelivery: 0 },
       openAmount: 69_700,
-      today: { completed: 2, cancelled: 1, rejected: 0 },
+      today: { placed: 4, completed: 2, cancelled: 1, rejected: 0 },
       sales: { today: 129_400, unrecordedCash: { count: 1, amount: 69_700 } },
     });
     expect(data.sales.days).toHaveLength(14);
@@ -481,6 +588,10 @@ describe("overview and reports", () => {
 
     const range = `/?from=${today()}&to=${today()}`;
     const result = (await read(await report(as("SUPER_ADMIN", undefined, "GET", range), {}))).data;
+    expect(result.averageOrderValue).toBe(64_700);
+    expect(result.placedByMode).toEqual({ delivery: 3, pickup: 1 });
+    expect(result.hours.reduce((n: number, h: { sales: number }) => n + h.sales, 0)).toBe(129_400);
+    expect(result.hours.reduce((n: number, h: { placed: number }) => n + h.placed, 0)).toBe(4);
     expect(result.totals).toEqual({
       placed: 4, completed: 2, cancelled: 1, rejected: 0, sales: 129_400,
       itemSales: 119_400, discounts: 0, deliveryCharges: 10_000, refunds: 0,
@@ -496,6 +607,26 @@ describe("overview and reports", () => {
     const empty = (await read(await report(as("SUPER_ADMIN", undefined, "GET", "/?from=2020-02-28&to=2020-03-01"), {}))).data;
     expect(empty.days.map((d: { day: string }) => d.day)).toEqual(["2020-02-28", "2020-02-29", "2020-03-01"]);
     expect(empty.totals.sales).toBe(0);
+    expect(empty.averageOrderValue).toBeNull();
+    expect(empty.placedByMode).toEqual({ delivery: 0, pickup: 0 });
+    expect(empty.bestSellers).toEqual([]);
     expect((await report(as("SUPER_ADMIN", undefined, "GET", "/?from=2026-02-02&to=2026-02-01"), {})).status).toBe(422);
+  });
+
+  it("uses the Lahore placement day for order mix and completion day for sales", async () => {
+    await db().$executeRaw`TRUNCATE orders CASCADE`;
+    const id = await place(pickup);
+    await db().order.update({ where: { id }, data: { placedAt: new Date("2024-02-29T18:59:59Z") } });
+    await complete(id, "pickup");
+    const fetchReport = async (day: string) =>
+      (await read(await report(as("SUPER_ADMIN", undefined, "GET", `/?from=${day}&to=${day}`), {}))).data;
+    const placed = await fetchReport("2024-02-29");
+    expect(placed.hours[23]).toMatchObject({ hour: 23, placed: 1, sales: 0 });
+    expect(placed.placedByMode).toEqual({ delivery: 0, pickup: 1 });
+    expect(placed.averageOrderValue).toBeNull();
+    const completed = await fetchReport(today());
+    expect(completed.totals).toMatchObject({ placed: 0, completed: 1, sales: 59_700 });
+    expect(completed.averageOrderValue).toBe(59_700);
+    expect(completed.placedByMode).toEqual({ delivery: 0, pickup: 0 });
   });
 });

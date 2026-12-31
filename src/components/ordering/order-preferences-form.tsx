@@ -19,7 +19,7 @@ export function OrderPreferencesForm({ layout, action }: Props) {
   const { mode, area } = usePreferences();
   const zone = useDeliveryZone();
   const id = useId();
-  const { zones } = useCatalog().ordering;
+  const { zones, coverage } = useCatalog().ordering;
 
   return (
     <div
@@ -45,12 +45,14 @@ export function OrderPreferencesForm({ layout, action }: Props) {
             className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-primary"
             aria-hidden
           />
-          <label htmlFor={id} className="sr-only">
-            Delivery area
-          </label>
-          {zones.length > 0 ? (
+          {coverage && zones.length === 1 ? (
+            <p className="flex min-h-13 items-center rounded-sm border border-control bg-background pr-3 pl-11 text-sm">
+              Within {coverage.radiusKm} km · Pin checked at checkout
+            </p>
+          ) : zones.length > 0 ? (
             <select
               id={id}
+              aria-label="Delivery area"
               value={zone?.id ?? ""}
               onChange={(e) => updatePreferences({ zoneId: e.target.value || null })}
               className={field}
@@ -65,6 +67,7 @@ export function OrderPreferencesForm({ layout, action }: Props) {
           ) : (
             <input
               id={id}
+              aria-label="Delivery area"
               type="text"
               value={area}
               maxLength={80}

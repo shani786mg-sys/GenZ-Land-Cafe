@@ -11,7 +11,7 @@ import { useCart } from "@/lib/cart";
 import { closeOverlay } from "@/lib/overlays";
 
 export function CartDrawer() {
-  const { lines, count, subtotal } = useCart();
+  const { lines, count, subtotal, discount } = useCart();
 
   return (
     <Sheet title={count > 0 ? `Your cart (${count})` : "Your cart"} side="full" onClose={closeOverlay}>
@@ -27,7 +27,7 @@ export function CartDrawer() {
             <CartLines lines={lines} />
           </div>
           <div className="pb-safe shrink-0 border-t border-border px-5 pt-4">
-            <OrderTotals subtotal={subtotal} />
+            <OrderTotals subtotal={subtotal} discount={discount} />
             <div className="mt-4 grid grid-cols-[auto_1fr] gap-3">
               <Link href="/cart" onClick={closeOverlay} className={button("outline")}>
                 View cart

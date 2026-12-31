@@ -17,7 +17,7 @@ import { useCatalog } from "@/components/catalog-provider";
 import { ProductGrid } from "@/components/product/product-grid";
 import { button } from "@/components/ui/button";
 import { centerInScroller } from "@/lib/media";
-import type { Category, CategorySlug } from "@/lib/types";
+import type { Category, CategorySlug, Product } from "@/lib/types";
 
 const chip =
   "relative inline-flex min-h-11 shrink-0 items-center gap-2 rounded-sm border border-border px-3 text-sm font-semibold whitespace-nowrap text-muted transition-[border-color,color,scale] duration-200 active:scale-[0.97] hover:border-control hover:text-foreground aria-[current]:border-transparent aria-[current]:text-background";
@@ -155,10 +155,13 @@ export function MenuBrowser({ title, category }: { title: string; category?: Cat
 
   const { sections, count } = useMemo(() => {
     const results = searchProducts(deferredQuery);
-    const visible = categories
+    const visible: { category: { slug: string; name: string }; items: Product[] }[] = categories
       .filter((c) => searching || !category || c.slug === category)
       .map((c) => ({ category: c, items: results.filter((p) => p.category === c.slug) }))
       .filter((s) => s.items.length > 0);
+    // Combos sit on the deals page, but a search should still find them.
+    const combos = searching ? results.filter((p) => p.type === "combo") : [];
+    if (combos.length > 0) visible.unshift({ category: { slug: "deals", name: "Deals" }, items: combos });
     return { sections: visible, count: visible.reduce((n, s) => n + s.items.length, 0) };
   }, [categories, searchProducts, deferredQuery, searching, category]);
 
@@ -292,11 +295,7 @@ export function MenuBrowser({ title, category }: { title: string; category?: Cat
                   )}
                 </div>
               )}
-              <ProductGrid
-                products={items}
-                headingLevel={category && !searching ? "h2" : "h3"}
-                animate={Boolean(category) && !searching}
-              />
+              <ProductGrid products={items} headingLevel={category && !searching ? "h2" : "h3"} />
             </section>
           ))}
         </div>

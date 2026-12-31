@@ -10,7 +10,7 @@ export async function BrowseMenu() {
     <section aria-labelledby="browse-title" className="border-y border-border bg-surface">
       <div className="wrap reveal grid gap-5 py-8 lg:grid-cols-[auto_1fr_auto] lg:items-center lg:gap-10 lg:py-10">
         <h2 id="browse-title" className="display-heading">
-          Browse all {products.length} items
+          Browse all {products.filter((p) => p.type !== "combo").length} items
         </h2>
         <Form action="/menu" role="search" className="flex gap-2">
           <div className="relative flex-1">

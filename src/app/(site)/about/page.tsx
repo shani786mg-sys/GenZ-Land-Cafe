@@ -36,7 +36,7 @@ export default async function AboutPage() {
       <div className="wrap grid gap-8 py-14 lg:grid-cols-2 lg:gap-20 lg:py-20">
         <p className="font-display text-3xl leading-tight font-bold lg:text-4xl">
           {site.name} is on Small Canal Road in Kahna Nau, Lahore. The menu runs to{" "}
-          {products.length} items across {categories.length} categories, so the whole table can
+          {products.filter((p) => p.type !== "combo").length} items across {categories.length} categories, so the whole table can
           order something different.
         </p>
         <div className="space-y-5 text-lg text-muted">

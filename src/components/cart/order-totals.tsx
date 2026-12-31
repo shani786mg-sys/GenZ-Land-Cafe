@@ -5,11 +5,17 @@ import { Ticker } from "@/components/ui/ticker";
 import { useDeliveryZone, usePreferences } from "@/lib/preferences";
 import { computeTotals, formatPrice } from "@/lib/pricing";
 
-export function OrderTotals({ subtotal }: { subtotal: number }) {
+export function OrderTotals({
+  subtotal,
+  discount,
+}: {
+  subtotal: number;
+  discount: { amount: number; label: string } | null;
+}) {
   const { mode } = usePreferences();
   const zone = useDeliveryZone();
   const { zones } = useCatalog().ordering;
-  const totals = computeTotals(subtotal, mode, zone);
+  const totals = computeTotals(subtotal, mode, zone, discount?.amount);
   const feeUnknown = totals.deliveryFee === null;
 
   return (
@@ -22,8 +28,8 @@ export function OrderTotals({ subtotal }: { subtotal: number }) {
       </div>
       {totals.discount > 0 && (
         <div className="flex justify-between gap-4 text-success">
-          <dt>Discount</dt>
-          <dd className="price">−{formatPrice(totals.discount)}</dd>
+          <dt className="min-w-0 break-words">{discount?.label ?? "Discount"}</dt>
+          <dd className="price whitespace-nowrap">−{formatPrice(totals.discount)}</dd>
         </div>
       )}
       {mode === "delivery" && (

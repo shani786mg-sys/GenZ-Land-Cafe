@@ -27,7 +27,8 @@ export async function runRetention(now = new Date()): Promise<number> {
     const orders = await tx.$queryRaw<{ id: string }[]>`
       UPDATE orders SET customer_name = ${REMOVED}, customer_phone = ${REMOVED},
         address_line = CASE WHEN fulfilment = 'DELIVERY' THEN ${REMOVED} END,
-        address_details = NULL, instructions = NULL, request_hash = repeat('0', 64),
+        address_details = NULL, delivery_latitude = NULL, delivery_longitude = NULL,
+        instructions = NULL, request_hash = repeat('0', 64),
         anonymized_at = ${now}
       WHERE anonymized_at IS NULL AND placed_at < ${cutoff}
         AND status IN ('COMPLETED', 'CANCELLED', 'REJECTED')

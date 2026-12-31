@@ -7,6 +7,7 @@ import { Empty, Failed, inputStyle, Loading, PageHead, Panel, Switch } from "@/c
 import { parseMinutes, useSettings, type SaveSettings } from "@/components/admin/use-settings";
 import { button, iconButton } from "@/components/ui/button";
 import type { Settings, ZoneConfig } from "@/lib/admin/types";
+import type { DeliveryCircle } from "@/lib/types";
 
 export function DeliverySettings() {
   const { data, error, reload, save, saving, version } = useSettings();
@@ -18,10 +19,60 @@ export function DeliverySettings() {
       ) : (
         <div className="max-w-4xl space-y-6">
           <Service data={data} save={save} saving={saving} />
+          <Coverage circle={data.config.coverage} save={save} saving={saving} />
           <Zones key={version} zones={data.config.zones} save={save} saving={saving} />
         </div>
       )}
     </>
+  );
+}
+
+function Coverage({ circle, save, saving }: { circle: DeliveryCircle | null; save: SaveSettings; saving: boolean }) {
+  const fields = { latitude: "Café latitude", longitude: "Café longitude", radiusKm: "Delivery radius, km" };
+  const keys = Object.keys(fields) as (keyof DeliveryCircle)[];
+  const [draft, setDraft] = useState({
+    latitude: String(circle?.latitude ?? ""),
+    longitude: String(circle?.longitude ?? ""),
+    radiusKm: String(circle?.radiusKm ?? ""),
+  });
+  const [error, setError] = useState<string | null>(null);
+  const dirty = keys.some((key) => draft[key] !== String(circle?.[key] ?? ""));
+  const submit = async () => {
+    const latitude = Number(draft.latitude);
+    const longitude = Number(draft.longitude);
+    const radiusKm = Number(draft.radiusKm);
+    if (keys.some((k) => !draft[k].trim() || !Number.isFinite(Number(draft[k]))) ||
+        Math.abs(latitude) > 90 || Math.abs(longitude) > 180 || radiusKm <= 0 || radiusKm > 500)
+      return setError("Enter valid café coordinates and a radius above 0 and up to 500 km.");
+    const failure = await save({ coverage: { latitude, longitude, radiusKm } }, "Delivery radius saved.");
+    setError(failure);
+    if (!failure) setDraft({ latitude: String(latitude), longitude: String(longitude), radiusKm: String(radiusKm) });
+  };
+  return (
+    <Panel
+      title="Delivery radius"
+      note="A straight-line limit from the café pin, applied to every delivery area. Pickup is unaffected."
+    >
+      <div className="grid gap-4 sm:grid-cols-3">
+        {keys.map((key) => (
+          <label key={key} className="text-sm text-muted">
+            {fields[key]}
+            <input
+              type="number"
+              step="any"
+              disabled={saving}
+              value={draft[key]}
+              className={`${inputStyle} mt-1 w-full text-foreground`}
+              onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+            />
+          </label>
+        ))}
+      </div>
+      {error && <p role="alert" className="mt-3 text-danger">{error}</p>}
+      <button type="button" disabled={saving || !dirty} onClick={submit} className={button("primary", "sm", "mt-4")}>
+        Save radius
+      </button>
+    </Panel>
   );
 }
 
@@ -98,7 +149,7 @@ function Zones({ zones, save, saving }: { zones: ZoneConfig[]; save: SaveSetting
       const name = d.name.trim();
       const label = name || "The new area";
       const minimumOrder = parseRupees(d.minimum);
-      const deliveryMinutes = parseMinutes(d.minutes);
+      const deliveryMinutes = d.minutes.trim() === "0" ? 0 : parseMinutes(d.minutes);
       if (name.length < 2) return setError("Give every area a name.");
       if (minimumOrder === null) return setError(`${label}: enter the minimum order, or 0 for none.`);
       if (deliveryMinutes === undefined) return setError(`${label}: enter the delivery time in minutes, or leave it empty.`);
@@ -120,7 +171,7 @@ function Zones({ zones, save, saving }: { zones: ZoneConfig[]; save: SaveSetting
     <Panel
       id="areas"
       title="Delivery areas"
-      note="Customers can only choose an area listed here. Nothing is filled in for you: enter what the café actually charges."
+      note="Travel time is added to preparation time. Enter 0 if your estimate already includes delivery. Set the actual charge for each area."
     >
       {drafts.length === 0 ? (
         <Empty>No delivery areas yet.</Empty>

@@ -1,10 +1,10 @@
 "use client";
 
-import { AlertTriangle, Check, RotateCw, X } from "lucide-react";
+import { AlertTriangle, Bell, Check, RotateCw, X } from "lucide-react";
 import type { ReactNode, SelectHTMLAttributes } from "react";
 import { button } from "@/components/ui/button";
 import { dismissNotice, useNotices } from "@/lib/admin/client";
-import { stageOf, statusName } from "@/lib/admin/order-stage";
+import { stageOf, statusNames } from "@/lib/admin/order-stage";
 import type { StaffOrder } from "@/lib/admin/types";
 
 export function PageHead({ title, children }: { title: string; children?: ReactNode }) {
@@ -154,7 +154,7 @@ export function Badge({ tone = "plain", children }: { tone?: keyof typeof badgeC
   return <span className={`${badge} ${badgeColors[tone]}`}>{children}</span>;
 }
 
-export function StatusBadge({ order }: { order: Pick<StaffOrder, "status" | "readyAt"> }) {
+export function StatusBadge({ order }: { order: Pick<StaffOrder, "status"> }) {
   const stage = stageOf(order);
   const tone =
     stage === "new"
@@ -166,7 +166,7 @@ export function StatusBadge({ order }: { order: Pick<StaffOrder, "status" | "rea
           : order.status === "COMPLETED"
             ? "plain"
             : "bad";
-  return <Badge tone={tone}>{statusName(order)}</Badge>;
+  return <Badge tone={tone}>{statusNames[order.status]}</Badge>;
 }
 
 /** Results of what someone just did. */
@@ -184,10 +184,34 @@ export function Notices() {
         >
           {n.tone === "bad" ? (
             <AlertTriangle size={18} className="shrink-0 text-danger" aria-hidden />
+          ) : n.action ? (
+            <Bell size={18} className="shrink-0 text-primary" aria-hidden />
           ) : (
             <Check size={18} className="shrink-0 text-success" aria-hidden />
           )}
-          <span>{n.text}</span>
+          <span>
+            {/* Whole words only, so an order number never splits at its hyphen. */}
+            {n.action
+              ? n.text.split(" ").map((word, i) => (
+                  <span key={i}>
+                    {i > 0 && " "}
+                    <span className="whitespace-nowrap">{word}</span>
+                  </span>
+                ))
+              : n.text}
+          </span>
+          {n.action && (
+            <button
+              type="button"
+              onClick={() => {
+                n.action?.run();
+                dismissNotice(n.id);
+              }}
+              className={button("primary", "sm", "whitespace-nowrap")}
+            >
+              {n.action.label}
+            </button>
+          )}
           <button
             type="button"
             aria-label="Dismiss"

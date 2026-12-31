@@ -26,11 +26,16 @@ Enum "Fulfilment" {
   PICKUP
 }
 
+Enum "OrderSource" {
+  ONLINE
+  POS
+}
+
 Enum "OrderStatus" {
   RECEIVED
   ACCEPTED
   PREPARING
-  READY_FOR_PICKUP
+  READY
   OUT_FOR_DELIVERY
   COMPLETED
   REJECTED
@@ -64,6 +69,7 @@ Enum "ProductType" {
 Table restaurant_settings {
   id integer [pk, not null, default: `1`]
   ordering_enabled boolean [not null, default: `false`]
+  development_only boolean [not null, default: `false`]
   pause_message text
   currency "character(3)" [not null, default: `'PKR'::bpchar`]
   updated_at "timestamp(3) with time zone" [not null]
@@ -93,6 +99,9 @@ Table branches {
   delivery_enabled boolean [not null, default: `false`]
   pickup_enabled boolean [not null, default: `false`]
   preparation_minutes integer
+  latitude "double precision"
+  longitude "double precision"
+  delivery_radius_km "double precision"
   created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
   updated_at "timestamp(3) with time zone" [not null]
   delivery_paused boolean [not null, default: `false`]
@@ -139,7 +148,7 @@ Table delivery_zones {
 
   Note: '''
     Check zone_minimum: ((minimum_order_minor >= 0))
-    Check zone_minutes: ((delivery_minutes > 0))
+    Check zone_minutes: ((delivery_minutes >= 0))
   '''
 }
 
@@ -173,9 +182,10 @@ Table categories {
   slug text [not null, unique]
   name text [not null]
   item_label text [not null]
-  image_url text [not null]
+  image_url text
   image_alt text [not null]
   active boolean [not null, default: `true`]
+  archived_at "timestamp(3) with time zone"
   display_order integer [not null]
   created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
   updated_at "timestamp(3) with time zone" [not null]
@@ -184,7 +194,7 @@ Table categories {
 Table products {
   id uuid [pk, not null]
   slug text [not null, unique]
-  category_id uuid [not null]
+  category_id uuid
   name text [not null]
   type "ProductType" [not null]
   description text
@@ -193,6 +203,7 @@ Table products {
   variant_label text
   available boolean [not null, default: `true`]
   active boolean [not null, default: `true`]
+  archived_at "timestamp(3) with time zone"
   featured boolean [not null, default: `false`]
   display_order integer [not null]
   created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
@@ -204,6 +215,7 @@ Table products {
 
   Note: '''
     Check product_price_positive: ((price_minor > 0))
+    Check products_category: ((category_id IS NOT NULL) OR (type = 'COMBO'::"ProductType"))
   '''
 }
 
@@ -227,6 +239,7 @@ Table product_variants {
   detail text
   price_minor integer [not null]
   available boolean [not null, default: `true`]
+  active boolean [not null, default: `true`]
   display_order integer [not null]
 
   indexes {
@@ -262,16 +275,20 @@ Table product_add_ons {
 }
 
 Table combo_items {
+  id uuid [pk, not null]
   combo_id uuid [not null]
   component_id uuid [not null]
-  quantity integer [not null]
+  variant_id uuid
+  quantity integer [not null, default: `1`]
 
   indexes {
-    (combo_id, component_id) [pk]
+    (combo_id, component_id, variant_id) [unique]
     (component_id)
+    (variant_id)
   }
 
   Note: '''
+    What a combo is made of. variant_id is the size it comes in, for items that have sizes.
     Check combo_not_itself: ((combo_id <> component_id))
     Check combo_quantity: ((quantity > 0))
   '''
@@ -281,8 +298,16 @@ Table deals {
   id uuid [pk, not null]
   slug text [not null, unique]
   title text [not null]
-  product_id uuid [not null]
-  approved_at "timestamp(3) with time zone"
+  description text
+  image_url text
+  product_id uuid
+  discount_type "DiscountType"
+  value integer
+  whole_menu boolean [not null, default: `false`]
+  min_subtotal_minor integer [not null, default: `0`]
+  max_discount_minor integer
+  active boolean [not null, default: `false`]
+  archived_at "timestamp(3) with time zone"
   starts_at "timestamp(3) with time zone"
   ends_at "timestamp(3) with time zone"
   created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
@@ -292,9 +317,23 @@ Table deals {
   }
 
   Note: '''
-    Advertises a combo product. Shown only when approved and inside its dates.
+    Either sells a combo product or takes a discount off. Customers see it only while it is active and inside its dates.
     Check deal_dates: ((ends_at > starts_at))
+    Check deal_one_kind: (((product_id IS NULL) <> (discount_type IS NULL)) AND ((discount_type IS NULL) = (value IS NULL)))
+    Check deal_value: ((value > 0) AND ((discount_type <> 'PERCENT'::"DiscountType") OR (value <= 100)))
+    Check deal_amounts: ((min_subtotal_minor >= 0) AND ((max_discount_minor IS NULL) OR (max_discount_minor > 0)))
+    Check deal_archived_off: ((archived_at IS NULL) OR (NOT active))
   '''
+}
+
+Table deal_products {
+  deal_id uuid [not null]
+  product_id uuid [not null]
+
+  indexes {
+    (deal_id, product_id) [pk]
+    (product_id)
+  }
 }
 
 Table customers {
@@ -329,6 +368,7 @@ Table orders {
   reference text [not null, unique]
   branch_id uuid [not null]
   customer_id uuid [not null]
+  source "OrderSource" [not null, note: 'Checkout origin, not the source of status updates']
   fulfilment "Fulfilment" [not null]
   status "OrderStatus" [not null, default: `'RECEIVED'::"OrderStatus"`]
   customer_name text [not null]
@@ -337,10 +377,13 @@ Table orders {
   delivery_zone_name text
   address_line text
   address_details text
+  delivery_latitude "double precision"
+  delivery_longitude "double precision"
   instructions text
   currency "character(3)" [not null]
   subtotal_minor integer [not null]
   discount_minor integer [not null, default: `0`]
+  discount_label text
   delivery_fee_minor integer [not null, default: `0`]
   total_minor integer [not null]
   estimated_minutes integer
@@ -422,6 +465,7 @@ Table order_status_history {
   from_status "OrderStatus"
   to_status "OrderStatus" [not null]
   changed_by_id text
+  pos_event_id text [unique, note: 'Namespaced id for verified external updates only']
   note text
   created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
 
@@ -473,7 +517,9 @@ Table promo_codes {
   usage_limit integer
   used_count integer [not null, default: `0`]
   per_customer_limit integer
+  whole_menu boolean [not null, default: `true`]
   active boolean [not null, default: `false`]
+  archived_at "timestamp(3) with time zone"
   starts_at "timestamp(3) with time zone"
   ends_at "timestamp(3) with time zone"
   created_at "timestamp(3) with time zone" [not null, default: `CURRENT_TIMESTAMP`]
@@ -481,7 +527,19 @@ Table promo_codes {
   Note: '''
     Check promo_limits: (((used_count >= 0) AND ((usage_limit IS NULL) OR (used_count <= usage_limit))))
     Check promo_value: (((value > 0) AND ((type <> 'PERCENT'::"DiscountType") OR (value <= 100))))
+    Check promo_dates: ((ends_at > starts_at))
+    Check promo_archived_off: ((archived_at IS NULL) OR (NOT active))
   '''
+}
+
+Table promo_code_products {
+  promo_code_id uuid [not null]
+  product_id uuid [not null]
+
+  indexes {
+    (promo_code_id, product_id) [pk]
+    (product_id)
+  }
 }
 
 Table promo_redemptions {
@@ -657,7 +715,12 @@ Ref: product_add_ons.add_on_id > add_ons.id [delete: cascade]
 Ref: product_add_ons.product_id > products.id [delete: cascade]
 Ref: combo_items.combo_id > products.id [delete: cascade]
 Ref: combo_items.component_id > products.id [delete: restrict]
+Ref: combo_items.variant_id > product_variants.id [delete: restrict]
 Ref: deals.product_id > products.id [delete: restrict]
+Ref: deal_products.deal_id > deals.id [delete: cascade]
+Ref: deal_products.product_id > products.id [delete: restrict]
+Ref: promo_code_products.promo_code_id > promo_codes.id [delete: cascade]
+Ref: promo_code_products.product_id > products.id [delete: restrict]
 Ref: customer_addresses.customer_id > customers.id [delete: cascade]
 Ref: customer_addresses.zone_id > delivery_zones.id [delete: cascade]
 Ref: orders.acknowledged_by_id > admin_users.id [delete: set null]

@@ -13,7 +13,7 @@ import {
 } from "react";
 import { useCatalog } from "@/components/catalog-provider";
 import { button, iconButton } from "@/components/ui/button";
-import { heroSlides, type HeroSlide } from "@/data/hero-slides";
+import { heroSlides as allSlides, type HeroSlide } from "@/data/hero-slides";
 import { useReducedMotion } from "@/lib/media";
 import { useOverlay } from "@/lib/overlays";
 import { formatPrice } from "@/lib/pricing";
@@ -27,14 +27,28 @@ function fromPrice(slide: HeroSlide, products: Product[]): string {
   return prices.length > 0 ? ` from ${formatPrice(Math.min(...prices))}` : "";
 }
 
+/** Slides for what is on the menu now, each linked to a category that is still there. */
+function liveSlides(isListed: (slug: string) => boolean) {
+  const slides = allSlides.flatMap((slide) => {
+    const [first] = slide.categories.filter(isListed);
+    if (!first) return [];
+    // One category has its own page. Several are neighbours on the full menu.
+    return [{ ...slide, href: slide.categories.length > 1 ? `/menu#${first}` : `/menu/${first}` }];
+  });
+  return slides.length > 0 ? slides : allSlides.slice(0, 1).map((slide) => ({ ...slide, href: "/menu" }));
+}
+
 export function HeroCarousel() {
-  const { products } = useCatalog();
+  const { products, getCategory } = useCatalog();
+  const heroSlides = liveSlides((slug) => getCategory(slug) !== undefined);
   const root = useRef<HTMLElement>(null);
-  const [{ index, direction, initial }, setSlide] = useState({
+  const [{ index: chosen, direction, initial }, setSlide] = useState({
     index: 0,
     direction: 1,
     initial: true,
   });
+  // The menu can change while the page is open.
+  const index = Math.min(chosen, heroSlides.length - 1);
   /** The visitor's choice. Any manual navigation switches it off. */
   const [autoplay, setAutoplay] = useState(true);
   const [held, setHeld] = useState(false);

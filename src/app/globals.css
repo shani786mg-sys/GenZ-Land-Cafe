@@ -178,7 +178,7 @@
 @media (min-width: 48rem) {
   .sheet[data-side="full"] {
     inset: 0 0 0 auto;
-    width: 28rem;
+    width: min(100%, var(--sheet-w, 28rem));
     border-left: 1px solid var(--color-border);
   }
 
@@ -245,6 +245,53 @@
 /* ---------- Motion ----------
    Transforms and opacity only. Everything is declared inside no-preference, so
    reduced motion gets the finished state with no overrides needed. */
+
+/* The real text and controls size each skeleton. Keep the heading unpositioned
+   so its stretched button still covers the entire card. */
+.card-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.card-slot::before,
+.card-slot > * {
+  grid-area: 1 / 1;
+}
+.card-slot::before,
+.card-photo::before {
+  content: "";
+  pointer-events: none;
+  opacity: 0;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(110deg, var(--color-border), #464135, var(--color-border));
+}
+.card-photo::before {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-md);
+}
+.card-line::before {
+  margin-block: 0.2lh;
+  mask: linear-gradient(black 60%, transparent 60%) 0 0 / 100% 1lh;
+}
+@media (scripting: enabled) {
+  [data-loading]:not(:focus-within) .card-slot::before,
+  .card-photo[data-pending]::before {
+    opacity: 1;
+  }
+  /* Keep the menu readable by assistive technology even for lazy images. */
+  [data-loading]:not(:focus-within) .card-slot > *,
+  [data-loading]:not(:focus-within) .in-cart-tag {
+    pointer-events: none;
+    opacity: 0;
+  }
+  [data-loading]:focus-within .card-slot::before,
+  [data-loading]:focus-within .card-slot > * {
+    transition: none;
+  }
+  .card-photo[data-pending] > * {
+    opacity: 0;
+  }
+}
 
 /* Rolling numbers. The outgoing value only exists while motion is allowed. */
 .ticker {
@@ -337,16 +384,17 @@
   opacity: 0;
 }
 
-/* Size and portion options: one highlight slides between three equal columns */
+/* Size and portion options: one highlight slides between equal cells, over any number of rows */
 .option-highlight {
   position: absolute;
   z-index: -1;
-  inset-block: 0;
+  top: 0;
   left: 0;
-  width: calc((100% - 1rem) / 3);
+  width: calc((100% - (var(--cols) - 1) * 0.5rem) / var(--cols));
+  height: calc((100% - (var(--rows) - 1) * 0.5rem) / var(--rows));
   border-radius: var(--radius-sm);
   background: var(--color-primary);
-  transform: translateX(calc(var(--i) * (100% + 0.5rem)));
+  transform: translate(calc(var(--col) * (100% + 0.5rem)), calc(var(--row) * (100% + 0.5rem)));
 }
 .option-highlight:not([data-show]) {
   opacity: 0;
@@ -387,7 +435,8 @@
 @media (min-width: 64rem) {
   .rail {
     --gap: 0.625rem;
-    --card: calc((100% - 9 * var(--gap)) / 10);
+    /* Fills the row. With many categories the cards stop shrinking and the rail scrolls. */
+    --card: max(5.25rem, calc((100% - (var(--n) - 1) * var(--gap)) / max(var(--n), 8)));
     width: 100%;
   }
 }
@@ -448,6 +497,21 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .card-slot::before,
+  .card-photo::before,
+  .card-slot > *,
+  .card-photo > * {
+    transition: opacity 300ms ease-in-out;
+  }
+  .card-slot > :is(a, button) {
+    transition:
+      opacity 300ms ease-in-out,
+      background-color 150ms,
+      border-color 150ms,
+      color 150ms,
+      scale 150ms;
+  }
+
   .ticker-out {
     display: inline-block;
     animation: tick-out 260ms var(--ease-out) forwards;

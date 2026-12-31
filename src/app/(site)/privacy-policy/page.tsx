@@ -21,20 +21,20 @@ export default async function PrivacyPolicyPage() {
           heading: "Saved in your browser",
           body: [
             "Your cart, your choice of delivery or pickup, and the delivery area you choose are saved in your own browser so they are still there when you come back. After you order, the order reference and a private key that opens it are saved there too.",
-            "Your cart is checked against the café's current prices as you go. That check carries no personal details.",
+            "We check your cart against current prices. For radius-based delivery, checkout also sends your delivery pin to the café’s server to check coverage. Your device location is requested only if you choose to share it.",
             "You can remove them at any time by clearing this site's data in your browser settings.",
           ],
         },
         {
           heading: "When you place an order",
           body: [
-            "The café receives your name, mobile number, order, notes and, for delivery, your address. They are used to prepare your order, bring it to you and contact you about it, and are kept as part of the café's order records.",
+            "The café receives your name, mobile number, order, notes and, for delivery, your address and any delivery pin. They are used to prepare your order, bring it to you and contact you about it, and are kept as part of the café's order records.",
             ...(retentionDays
               ? [`Your name, number, address and notes are removed from finished orders after ${retentionDays} days. The items and amounts are kept.`]
               : []),
             "Only café staff whose job needs them can see your name, number and address. The tracking page never shows them.",
             "This website never asks for or stores card details.",
-            "Nothing you type at checkout is sent until you press Place order.",
+            "Your name, phone number and street address are sent when you press Place order.",
           ],
         },
         {

@@ -5,7 +5,6 @@ import { useState } from "react";
 import { useCan } from "@/components/admin/admin-context";
 import { Switch } from "@/components/admin/ui";
 import { TextArea } from "@/components/checkout/field";
-import { button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
 import { adminApi, failure, notify } from "@/lib/admin/client";
 import { applyOrdering, useLive } from "@/lib/admin/live";
@@ -44,7 +43,7 @@ export function OrderingStatus() {
         type="button"
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
-        className="inline-flex min-h-11 items-center gap-2 rounded-sm border border-control px-3 text-sm font-semibold whitespace-nowrap hover:border-foreground"
+        className="inline-flex min-h-11 items-center gap-2 rounded-sm border border-control px-3 text-sm font-semibold whitespace-nowrap hover:border-foreground max-[22.5rem]:px-2 max-[22.5rem]:text-xs"
       >
         {label}
       </button>
@@ -59,7 +58,8 @@ export function OrderingStatus() {
   );
 }
 
-export function OrderingControls() {
+/** `brief` leaves out what is missing, for a page that lists it already. */
+export function OrderingControls({ brief = false }: { brief?: boolean }) {
   const { ordering: o } = useLive();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string>();
@@ -76,6 +76,26 @@ export function OrderingControls() {
 
   return (
     <div className="space-y-6">
+      <div className="flex items-center justify-between gap-4 rounded-sm border border-border bg-background px-4 py-3">
+        <div>
+          <p className="font-bold">Online ordering</p>
+          <p className="text-sm text-muted">{summary(o).text}{o.developmentOnly && " · Development only"}</p>
+        </div>
+        <Switch
+          label="Online ordering"
+          checked={o.enabled}
+          disabled={busy || (!o.enabled && o.missing.length > 0)}
+          onChange={(enabled) =>
+            void save(
+              {
+                enabled,
+                pauseMessage: enabled ? null : message?.trim() || "Online ordering is paused. Please call us to order.",
+              },
+              enabled ? "Online ordering enabled." : "All online orders are stopped.",
+            )
+          }
+        />
+      </div>
       <div className="divide-y divide-border rounded-sm border border-border">
         {(["delivery", "pickup"] as const).map((mode) => {
           const name = mode === "delivery" ? "Delivery" : "Pickup";
@@ -127,22 +147,6 @@ export function OrderingControls() {
             value={message ?? ""}
             onChange={(e) => setMessage(e.target.value)}
           />
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              void save(
-                {
-                  enabled: false,
-                  pauseMessage: message?.trim() || "Online ordering is paused. Please call us to order.",
-                },
-                "All online orders are stopped.",
-              )
-            }
-            className={button("dangerOutline", "md", "w-full")}
-          >
-            Stop all orders
-          </button>
           <p className="text-sm text-muted">Orders already placed stay on your screens. Customers can still browse.</p>
         </div>
       ) : (
@@ -152,7 +156,7 @@ export function OrderingControls() {
               Customers see: <span className="text-foreground">{o.pauseMessage}</span>
             </p>
           )}
-          {o.missing.length > 0 && (
+          {o.missing.length > 0 && !brief && (
             <div>
               <p className="font-semibold">Before ordering can open:</p>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-muted">
@@ -165,14 +169,6 @@ export function OrderingControls() {
               </Link>
             </div>
           )}
-          <button
-            type="button"
-            disabled={busy || o.missing.length > 0}
-            onClick={() => void save({ enabled: true, pauseMessage: null }, "Online ordering is open.")}
-            className={button("primary", "md", "w-full")}
-          >
-            Open online ordering
-          </button>
           {o.missing.length === 0 && (
             <p className="text-sm text-muted">
               Customers can order straight away during opening hours. Have someone watching Live Orders first.

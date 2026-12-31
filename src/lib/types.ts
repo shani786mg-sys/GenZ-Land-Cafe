@@ -71,14 +71,36 @@ export interface Product {
   featured: boolean;
 }
 
-/** A deal advertises a combo product, so it goes through the normal cart. */
+/** Something on offer right now: a combo sold as one item, or an automatic discount. */
 export interface Deal {
   id: string;
+  kind: "combo" | "percent" | "fixed";
   title: string;
-  productId: string;
+  description: string | null;
+  image: string | null;
+  /** The combo to add to the cart. null for discounts. */
+  productId: string | null;
+  /** Combos: what the parts cost on the menu today */
+  regularPrice: number | null;
+  /** Discounts: whole percent, or paisa */
+  value: number | null;
+  /** Discounts: off each of these products. null means off the whole order. */
+  productIds: string[] | null;
+  minSubtotal: number;
+  maxDiscount: number | null;
+  endsAt: string | null;
 }
 
 export type FulfilmentMode = "delivery" | "pickup";
+
+export interface Coordinates {
+  latitude: number;
+  longitude: number;
+}
+
+export interface DeliveryCircle extends Coordinates {
+  radiusKm: number;
+}
 
 export interface DeliveryZone {
   id: string;
@@ -99,6 +121,8 @@ export type PaymentMethodId =
 export interface OrderingInfo {
   /** Set up, checked and switched on. False hides every way to submit an order. */
   live: boolean;
+  developmentOnly: boolean;
+  coverage: DeliveryCircle | null;
   /** The café's own words while ordering is switched off */
   pauseMessage: string | null;
   branch: string | null;
@@ -114,6 +138,10 @@ export interface StorefrontData {
   categories: Category[];
   products: Product[];
   deals: Deal[];
+  /** Whether any promo code works now. The codes themselves are never sent. */
+  acceptsCodes: boolean;
+  /** When a deal next starts or ends, so an open page knows to ask again */
+  changesAt: string | null;
   ordering: OrderingInfo;
 }
 
@@ -147,6 +175,7 @@ export type OrderBlock =
   | "DELIVERY_UNAVAILABLE"
   | "PICKUP_UNAVAILABLE"
   | "ZONE_REQUIRED"
+  | "LOCATION_REQUIRED"
   | "ZONE_UNSUPPORTED"
   | "BELOW_MINIMUM"
   | "INVALID_PROMO";
@@ -154,6 +183,8 @@ export type OrderBlock =
 export interface Quote {
   items: QuotedItem[];
   totals: { subtotal: number; discount: number; deliveryFee: number | null; total: number };
+  /** What the discount is for. null when there is none. */
+  discount: { label: string; fromCode: boolean } | null;
   /** Reasons the order can't be placed right now, apart from item problems */
   blocks: { code: OrderBlock; message: string }[];
   /** Every item is fine, nothing changed and nothing blocks the order */
@@ -163,15 +194,11 @@ export interface Quote {
 
 // ---------- Orders ----------
 
-export type OrderStatus =
-  | "RECEIVED"
-  | "ACCEPTED"
-  | "PREPARING"
-  | "READY_FOR_PICKUP"
-  | "OUT_FOR_DELIVERY"
-  | "COMPLETED"
-  | "REJECTED"
-  | "CANCELLED";
+export const orderStatuses = [
+  "RECEIVED", "ACCEPTED", "PREPARING", "READY",
+  "OUT_FOR_DELIVERY", "COMPLETED", "REJECTED", "CANCELLED",
+] as const;
+export type OrderStatus = (typeof orderStatuses)[number];
 
 export type PaymentStatus = "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REFUNDED";
 
@@ -190,7 +217,13 @@ export interface TrackedOrder {
     lineTotal: number;
     instructions: string | null;
   }[];
-  totals: { subtotal: number; discount: number; deliveryFee: number; total: number };
+  totals: {
+    subtotal: number;
+    discount: number;
+    discountLabel: string | null;
+    deliveryFee: number;
+    total: number;
+  };
   payment: { method: PaymentMethodId; status: PaymentStatus } | null;
   history: { status: OrderStatus; at: string }[];
 }

@@ -82,7 +82,7 @@ await add(p,[{productId:'plain-fries'}]); await p.goto(B+'/checkout'); await p.s
 sql("update branch_hours set opens_at=600,closes_at=601"); await p.reload(); await p.getByText('The café is closed right now').waitFor(); ok('closed: button off',await p.getByRole('button',{name:'The café is closed'}).isDisabled()); await p.screenshot({path:D+'closed.png',fullPage:true});
 sql("update branch_hours set opens_at=0,closes_at=0; update restaurant_settings set ordering_enabled=false");
 await p.fill('#address','House 1, Test Street'); await p.evaluate(()=>localStorage.setItem('x','1')); await p.reload(); await p.waitForTimeout(1500);
-ok('switched off: explained',/isn.t open yet/.test(await p.locator('main').innerText()));
+ok('switched off: explained',/Online ordering is disabled/.test(await p.locator('main').innerText()));
 sql("update restaurant_settings set ordering_enabled=true; update products set available=true,price_minor=case slug when 'plain-fries' then 19900 else price_minor end");
 ok('orders in total',orders()===3,orders()); ok('no script errors',!errors.length,errors);
 console.log(`${pass} passed, ${fail} failed`); if(fail) process.exitCode=1; await b.close();

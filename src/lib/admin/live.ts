@@ -1,7 +1,7 @@
 "use client";
 
-import { adminApi, notify } from "@/lib/admin/client";
-import { formatDateTime } from "@/lib/admin/dates";
+import { adminApi, notify, notifyAction } from "@/lib/admin/client";
+import { formatDateTime, today } from "@/lib/admin/dates";
 import { playChime } from "@/lib/admin/sound";
 import type { LiveFeed, OrderingControl, PermissionKey, StaffOrder } from "@/lib/admin/types";
 import { createStore } from "@/lib/store";
@@ -13,6 +13,8 @@ interface Live {
   orders: StaffOrder[];
   ordering: OrderingControl | null;
   preparationMinutes: number | null;
+  /** Lahore date from the server, even when a tablet's clock is wrong. */
+  day: string | null;
   /** Server clock minus this device's clock, in ms */
   offset: number;
 }
@@ -23,6 +25,7 @@ const store = createStore<Live>({
   orders: [],
   ordering: null,
   preparationMinutes: null,
+  day: null,
   offset: 0,
 });
 export const useLive = store.use;
@@ -57,9 +60,14 @@ export function applyOrdering(ordering: OrderingControl) {
 }
 
 export async function loadOrder(id: string) {
+  const panel = openOrder.get();
   const result = await adminApi<StaffOrder>(`/orders/${id}`);
-  if (result.ok) openOrder.set((open) => (open?.id === id ? { id, order: result.data } : open));
-  else notify(result.message, "bad");
+  if (panel?.id !== id || panel !== openOrder.get()) return;
+  if (result.ok) openOrder.set({ id, order: result.data });
+  else {
+    if (!panel.order) closeOrder();
+    notify(result.message, "bad");
+  }
 }
 
 /** Returns true when it worked. A clash with a colleague refreshes the screen. */
@@ -92,7 +100,7 @@ export async function actOnOrder(
 export function needsAttention(order: StaffOrder, can: (p: PermissionKey) => boolean): boolean {
   if (can("orders.accept")) return order.status === "RECEIVED" && !order.acknowledged;
   if (can("orders.prepare")) return order.status === "ACCEPTED";
-  return can("orders.dispatch") && order.mode === "delivery" && order.status === "PREPARING" && !!order.readyAt;
+  return can("orders.dispatch") && order.mode === "delivery" && order.status === "READY";
 }
 
 const ALERTED = "genz-admin-alerted";
@@ -142,11 +150,27 @@ function desktopAlert(orders: StaffOrder[], heading: string) {
   }
 }
 
+/** New orders this tab knows about. null until the first load, which the bell covers. */
+let announced: Set<string> | null = null;
+
+/** For someone on another page of the portal. Live Orders shows the order itself. */
+function announceNew(orders: StaffOrder[]) {
+  const known = announced;
+  announced = new Set([...(known ?? []), ...orders.map((o) => o.id)]);
+  const fresh = known ? orders.filter((o) => !known.has(o.id)) : [];
+  const [first] = fresh;
+  if (!first || window.location.pathname === "/admin/live") return;
+  if (fresh.length === 1)
+    notifyAction(`New ${first.mode} order ${first.reference}`, "Open order", () => showOrder(first.id));
+  else notifyAction(`${fresh.length} new orders`, "Open the first", () => showOrder(first.id));
+}
+
 async function raiseAlerts(orders: StaffOrder[], can: (p: PermissionKey) => boolean) {
   const waiting = orders.filter((o) => needsAttention(o, can));
   // The count stays in the tab's title until someone has dealt with them.
   const title = document.title.replace(/^\(\d+\) /, "");
   document.title = waiting.length > 0 ? `(${waiting.length}) ${title}` : title;
+  if (can("orders.accept")) announceNew(waiting);
   if (waiting.length === 0) return;
 
   const kind = can("orders.accept") ? "new" : can("orders.prepare") ? "cook" : "dispatch";
@@ -180,12 +204,18 @@ export async function refreshLive(): Promise<void> {
   // Something was changed here while this was on its way, so it is already old.
   if (before !== revision) return refreshLive();
   const { orders, ordering, preparationMinutes, now } = result.data;
+  // Keep the latest verified copy when an order leaves the feed. The panel
+  // fetches its final status separately; don't flash the original order again.
+  const panel = openOrder.get();
+  const current = panel && orders.find((o) => o.id === panel.id);
+  if (current) openOrder.set({ id: current.id, order: current });
   store.set({
     loaded: true,
     lost: false,
     orders,
     ordering,
     preparationMinutes,
+    day: today(new Date(now)),
     offset: Date.parse(now) - Date.now(),
   });
   await raiseAlerts(orders, permitted);

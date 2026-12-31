@@ -3,12 +3,14 @@
 import { Phone } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { lineDetail } from "@/components/cart/cart-lines";
 import { CartNotice } from "@/components/cart/cart-notice";
 import { OrderTotals } from "@/components/cart/order-totals";
 import { useCatalog, useRefreshCatalog } from "@/components/catalog-provider";
+import { DeliveryPin, parsePin } from "@/components/checkout/delivery-pin";
 import { TextArea, TextField } from "@/components/checkout/field";
+import { PromoCode } from "@/components/checkout/promo-code";
 import { ZoneSelect } from "@/components/checkout/zone-select";
 import { ModeToggle } from "@/components/ordering/mode-toggle";
 import { button } from "@/components/ui/button";
@@ -27,7 +29,7 @@ import { updatePreferences, useDeliveryZone, usePreferences } from "@/lib/prefer
 import { computeTotals, formatPrice } from "@/lib/pricing";
 import { toOrderItems, useQuote } from "@/lib/quote";
 import { useHydrated } from "@/lib/store";
-import type { PaymentMethodId } from "@/lib/types";
+import type { OrderingInfo, PaymentMethodId } from "@/lib/types";
 
 type LocalFields = Omit<CheckoutFields, "area">;
 
@@ -59,19 +61,62 @@ const fieldIds: Record<string, keyof CheckoutFields> = {
 
 /** Problems the button names itself. The rest are explained above it. */
 const closedLabels: Record<string, string> = {
-  ORDERING_OFF: "Online ordering not open yet",
+  ORDERING_OFF: "Online ordering is disabled",
   RESTAURANT_CLOSED: "The café is closed",
+  ZONE_UNSUPPORTED: "Outside delivery area",
+  DELIVERY_UNAVAILABLE: "Delivery unavailable",
+  PICKUP_UNAVAILABLE: "Pickup unavailable",
+  BELOW_MINIMUM: "Below delivery minimum",
 };
 
 export function CheckoutForm() {
   const hydrated = useHydrated();
   const router = useRouter();
-  const { ordering } = useCatalog();
+  const { ordering, acceptsCodes } = useCatalog();
   const refreshCatalog = useRefreshCatalog();
-  const { lines, subtotal, repriced, dropped } = useCart();
+  const { lines, subtotal, discount: dealDiscount, repriced, dropped } = useCart();
   const { mode, area } = usePreferences();
   const zone = useDeliveryZone();
-  const quote = useQuote(lines, mode, zone?.id ?? null);
+  const [promoCode, setPromoCode] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [pin, setPin] = useState("");
+  const [pinTouched, setPinTouched] = useState(false);
+  const coverage = mode === "delivery" ? ordering.coverage : null;
+  const location = coverage ? parsePin(pin) : undefined;
+  const { quote, error: quoteError } = useQuote(lines, mode, zone?.id ?? null, promoCode, attempt, location);
+
+  // The layout can predate an admin switch. Also recheck a page left open across a shift.
+  const syncOrdering = useEffectEvent(async (status: OrderingInfo & { openNow: boolean }) => {
+    const changed = (Object.keys(ordering) as (keyof OrderingInfo)[]).some(
+      (key) => JSON.stringify(status[key]) !== JSON.stringify(ordering[key]),
+    );
+    if (changed) await refreshCatalog();
+    else if (ordering.live && quote && status.openNow === quote.blocks.some((b) => b.code === "RESTAURANT_CLOSED"))
+      setAttempt((n) => n + 1);
+  });
+  useEffect(() => {
+    const controller = new AbortController();
+    const check = async () => {
+      if (document.hidden) return;
+      const status = await api<OrderingInfo & { openNow: boolean }>("/ordering/status", { signal: controller.signal });
+      if (status.ok && !controller.signal.aborted) await syncOrdering(status.data);
+    };
+    void check();
+    const timer = setInterval(check, 30_000);
+    window.addEventListener("focus", check);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener("focus", check);
+    };
+  }, []);
+  // The server's answer once it is in. Until then, the deals this page knows of.
+  const discount = quote
+    ? quote.discount && { amount: quote.totals.discount, label: quote.discount.label }
+    : dealDiscount;
+  const codeRefused = quote?.blocks.some((b) => b.code === "INVALID_PROMO") ?? false;
+  /** A code was entered and its effect on the total isn't known yet */
+  const checkingCode = promoCode !== null && quote === null;
   const [fields, setFields] = useState(emptyFields);
   const [touched, setTouched] = useState<Partial<Record<keyof CheckoutFields, boolean>>>({});
   const [rejected, setRejected] = useState<{ fields: CheckoutFields; errors: CheckoutErrors }>();
@@ -83,8 +128,10 @@ export function CheckoutForm() {
   const usesZones = ordering.zones.length > 0;
   const methods = ordering.paymentMethods[mode];
   const payment = methods.find((m) => m === chosenPayment) ?? methods[0];
-  // Choosing an area is a form field here, so it isn't repeated as a problem.
-  const blocks = (ordering.live ? (quote?.blocks ?? []) : []).filter((b) => b.code !== "ZONE_REQUIRED");
+  // The area and the promo code have fields of their own, which show what is wrong.
+  const blocks = (ordering.live ? (quote?.blocks ?? []) : []).filter(
+    (b) => b.code !== "ZONE_REQUIRED" && b.code !== "LOCATION_REQUIRED" && b.code !== "INVALID_PROMO",
+  );
   // The café writes its own message when it pauses, as opposed to before launch.
   const paused = !ordering.live && ordering.pauseMessage !== null;
   const closed = ordering.live
@@ -92,6 +139,7 @@ export function CheckoutForm() {
     : paused
       ? "Online ordering is paused"
       : closedLabels.ORDERING_OFF;
+  const checkingLocation = !!location && !quote;
 
   const all: CheckoutFields = { ...fields, area: usesZones ? (zone?.id ?? "") : area };
   const errors: CheckoutErrors = validateCheckout(all, mode, usesZones);
@@ -148,10 +196,15 @@ export function CheckoutForm() {
 
   const onSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (closed || !payment || sending.current) return;
+    if (closed || !payment || checkingCode || checkingLocation || sending.current) return;
 
     if (repriced.length > 0 || dropped.length > 0) {
       document.getElementById("cart-notice")?.focus();
+      return;
+    }
+    if (coverage && !location) {
+      setPinTouched(true);
+      document.getElementById("delivery-pin")?.focus();
       return;
     }
     const order = ["area", "address", "name", "phone"] as const;
@@ -170,12 +223,14 @@ export function CheckoutForm() {
         customer: { name: fields.name, phone: fields.phone },
         mode,
         zoneId: mode === "delivery" ? zone?.id : null,
+        location,
         address: mode === "delivery" ? fields.address : "",
         addressDetails: mode === "delivery" ? fields.addressDetails : "",
         instructions: fields.instructions,
         paymentMethod: payment,
         items: toOrderItems(lines),
-        expectedTotal: computeTotals(subtotal, mode, zone).total,
+        ...(promoCode && !codeRefused && { promoCode }),
+        expectedTotal: computeTotals(subtotal, mode, zone, discount?.amount).total,
       },
     });
     sending.current = false;
@@ -214,6 +269,7 @@ export function CheckoutForm() {
         // Something moved between the page and the café: show the current state.
         cart.markSeen(toOrderItems(lines));
         void refreshCatalog();
+        setAttempt((n) => n + 1);
         return fail(result.message);
     }
   };
@@ -225,10 +281,15 @@ export function CheckoutForm() {
       className="wrap grid gap-10 pb-20 lg:grid-cols-[1fr_26rem] lg:gap-16"
     >
       <div className="space-y-10">
+        {ordering.developmentOnly && ordering.live && (
+          <p className="rounded-md border border-primary px-4 py-3 text-sm text-primary">
+            Development checkout · Test orders only. The café pin, hours and delivery fee are provisional.
+          </p>
+        )}
         {!ordering.live && (
           <div className="rounded-md border border-primary p-5">
             <h2 className="text-lg font-bold">
-              {paused ? "Online ordering is paused" : "Online ordering isn't open yet"}
+              {paused ? "Online ordering is paused" : closedLabels.ORDERING_OFF}
             </h2>
             <p className="mt-1 text-muted">
               {ordering.pauseMessage ??
@@ -266,7 +327,7 @@ export function CheckoutForm() {
             </p>
           ) : (
             <div className="mt-6 grid gap-5 sm:grid-cols-2">
-              {usesZones ? (
+              {coverage && ordering.zones.length === 1 ? null : usesZones ? (
                 <ZoneSelect error={shown("area")} onBlur={() => touch("area")} />
               ) : (
                 <TextField
@@ -278,6 +339,19 @@ export function CheckoutForm() {
                   error={shown("area")}
                   onChange={(e) => updatePreferences({ area: e.target.value })}
                   onBlur={() => touch("area")}
+                />
+              )}
+              {coverage && (
+                <DeliveryPin
+                  coverage={coverage}
+                  minimum={zone?.minimumOrder}
+                  test={ordering.developmentOnly && ordering.live}
+                  value={pin}
+                  onChange={(value) => {
+                    setPin(value);
+                    setPinTouched(false);
+                  }}
+                  error={pinTouched && !location ? "Share a location or paste a valid latitude, longitude pair." : undefined}
                 />
               )}
               <TextField
@@ -390,10 +464,34 @@ export function CheckoutForm() {
             </li>
           ))}
         </ul>
-        <OrderTotals subtotal={subtotal} />
+        {(acceptsCodes || promoCode) && (
+          <div className="mb-4 border-b border-border pb-4">
+            <PromoCode
+              applied={promoCode}
+              quote={quote}
+              error={quoteError}
+              onApply={(code) => {
+                setPromoCode(code);
+                setAttempt((n) => n + 1);
+              }}
+            />
+          </div>
+        )}
+        <OrderTotals subtotal={subtotal} discount={discount} />
+        {quote?.estimatedMinutes && !closed && (
+          <p className="mt-3 text-sm text-muted">
+            Estimated {mode === "pickup" ? "pickup" : "delivery"}: {quote.estimatedMinutes} minutes
+          </p>
+        )}
+        {quoteError && (checkingLocation || checkingCode) && (
+          <p role="alert" className="mt-3 text-danger">
+            {quoteError}{" "}
+            <button type="button" className="underline" onClick={() => setAttempt((n) => n + 1)}>Retry</button>
+          </p>
+        )}
         <button
           type="submit"
-          disabled={Boolean(closed) || !payment || status.type === "sending"}
+          disabled={Boolean(closed) || !payment || checkingCode || checkingLocation || status.type === "sending"}
           className={button("primary", "lg", "mt-5 w-full")}
         >
           {closed ?? (status.type === "sending" ? "Sending your order…" : "Place order")}

@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as viewOrder } from "@/app/api/v1/orders/[reference]/route";
 import { POST as createOrder } from "@/app/api/v1/orders/route";
+import { POST as validateDelivery } from "@/app/api/v1/delivery/validate/route";
+import { POST as quoteCart } from "@/app/api/v1/cart/quote/route";
 import { POST as trackOrder } from "@/app/api/v1/orders/track/route";
 import { dayNames, localTime } from "@/lib/hours";
 import { db } from "@/server/db";
 import { switchOrdering } from "@/server/ordering-switch";
+import { saveConfig } from "@/server/restaurant-config";
 import { deliveryOrder, openRestaurant, params, post, read, request, resetDatabase, signIn, testConfig } from "./helpers";
 
 const pickupOrder = {
@@ -25,6 +28,42 @@ beforeEach(async () => {
 });
 
 describe("placing an order", () => {
+  it("checks the pin on validation, quote and placement, including after a radius change", async () => {
+    const coverage = { latitude: 31.37, longitude: 74.37, radiusKm: 5 };
+    await saveConfig({ coverage }, null);
+    const inside = { latitude: 31.414, longitude: 74.37 };
+    const outside = { latitude: 31.415, longitude: 74.37 };
+    const body = { ...deliveryOrder, location: inside };
+    const validate = async (location: typeof inside) =>
+      read(await validateDelivery(request("/", { body: { zoneId: deliveryOrder.zoneId, location } }), {}));
+    expect((await validate(inside)).status).toBe(200);
+    expect((await validate(outside)).error.code).toBe("ZONE_UNSUPPORTED");
+    expect((await post(deliveryOrder)).error.code).toBe("LOCATION_REQUIRED");
+    expect((await post({ ...body, location: { ...inside, latitude: 91 } })).error.code).toBe("VALIDATION_FAILED");
+    expect((await post({ ...body, location: outside, distanceKm: 0 })).error.code).toBe("ZONE_UNSUPPORTED");
+    const quote = await read(await quoteCart(request("/", { body }), {}));
+    expect(quote.data).toMatchObject({ ready: true, estimatedMinutes: 45 });
+    await saveConfig({ coverage: { ...coverage, radiusKm: 4 } }, null);
+    expect((await post(body)).error.code).toBe("ZONE_UNSUPPORTED");
+    expect(await db().order.count()).toBe(0);
+    await saveConfig({ coverage }, null);
+    expect((await post({ ...body, items: [{ ...body.items[0], quantity: 2 }] })).error.code).toBe("BELOW_MINIMUM");
+    expect((await post(body)).status).toBe(201);
+    expect(await db().order.findFirst()).toMatchObject({ deliveryLatitude: inside.latitude, deliveryLongitude: inside.longitude });
+    expect((await post(pickupOrder)).status).toBe(201);
+  });
+
+  it("keeps a development setup closed under production, even with the switch on", async () => {
+    await db().restaurantSettings.update({ where: { id: 1 }, data: { developmentOnly: true } });
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      await expect(switchOrdering({ enabled: true }, null)).rejects.toMatchObject({ code: "NOT_READY" });
+      expect((await post(pickupOrder)).error.code).toBe("ORDERING_OFF");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("creates a delivery order as Received with an unpaid cash payment", async () => {
     const { status, data } = await post(deliveryOrder);
     expect(status).toBe(201);

@@ -2,7 +2,7 @@ import type { StaffOrder } from "@/lib/admin/types";
 import type { OrderStatus, PaymentStatus } from "@/lib/types";
 
 export const stages = [
-  { id: "new", label: "New" },
+  { id: "new", label: "Received" },
   { id: "accepted", label: "Accepted" },
   { id: "preparing", label: "Preparing" },
   { id: "ready", label: "Ready" },
@@ -10,15 +10,15 @@ export const stages = [
 ] as const;
 export type Stage = (typeof stages)[number]["id"] | "done";
 
-export function stageOf(order: Pick<StaffOrder, "status" | "readyAt">): Stage {
+export function stageOf(order: Pick<StaffOrder, "status">): Stage {
   switch (order.status) {
     case "RECEIVED":
       return "new";
     case "ACCEPTED":
       return "accepted";
     case "PREPARING":
-      return order.readyAt ? "ready" : "preparing";
-    case "READY_FOR_PICKUP":
+      return "preparing";
+    case "READY":
       return "ready";
     case "OUT_FOR_DELIVERY":
       return "out";
@@ -28,18 +28,15 @@ export function stageOf(order: Pick<StaffOrder, "status" | "readyAt">): Stage {
 }
 
 export const statusNames: Record<OrderStatus, string> = {
-  RECEIVED: "New",
+  RECEIVED: "Received",
   ACCEPTED: "Accepted",
   PREPARING: "Preparing",
-  READY_FOR_PICKUP: "Ready for pickup",
+  READY: "Ready",
   OUT_FOR_DELIVERY: "Out for delivery",
   COMPLETED: "Completed",
   REJECTED: "Rejected",
   CANCELLED: "Cancelled",
 };
-
-export const statusName = (order: Pick<StaffOrder, "status" | "readyAt">) =>
-  order.status === "PREPARING" && order.readyAt ? "Ready to dispatch" : statusNames[order.status];
 
 export const paymentNames: Record<PaymentStatus, string> = {
   PENDING: "Not paid yet",
@@ -53,6 +50,7 @@ export const paymentNames: Record<PaymentStatus, string> = {
 export const moveNames: Partial<Record<OrderStatus, string>> = {
   ACCEPTED: "Accept",
   PREPARING: "Start preparing",
+  READY: "Mark ready",
   OUT_FOR_DELIVERY: "Dispatch",
   COMPLETED: "Complete",
 };

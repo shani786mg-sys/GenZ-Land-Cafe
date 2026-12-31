@@ -14,6 +14,61 @@ const badge=p=>p.evaluate(()=>{const e=document.querySelector('.cart-badge');ret
 const fl=p=>p.evaluate(()=>fl);const card=(p,n)=>p.locator('article',{has:p.getByRole('button',{name:n,exact:true})}).first();
 const ctr=async l=>{const r=await l.boundingBox();return{x:r.x+r.width/2,y:r.y+r.height/2}};
 const near=(f,c,h=20.25)=>Math.hypot(f[0]+18-c.x,f[1]+h/2-c.y)<3;
+for (const width of [390, 1440]) await t(`card skeleton ${width}`, async () => {
+  const reduced = width === 390;
+  const page = await mk({viewport: {width, height: 850}, reducedMotion: reduced ? 'reduce' : 'no-preference'});
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  try {
+    await page.route('**/*cheese-loaded-fries*', async route => {
+      await held;
+      await route.continue();
+    });
+    await page.goto(B+'/menu/starters', {waitUntil: 'domcontentloaded'});
+    await page.evaluate(() => document.fonts.ready);
+    const item = page.locator('article', {hasText: 'Cheese Loaded Fries'});
+    const geometry = () => item.evaluate(el => JSON.stringify(
+      [el, ...el.querySelectorAll('.card-photo, .card-slot')].map(node => node.getBoundingClientRect())
+    ));
+    const before = await geometry();
+    const loading = await item.evaluate(el => {
+      const slots = [...el.querySelectorAll('.card-photo, .card-slot')];
+      return slots.length >= 5 && slots.every(slot =>
+        getComputedStyle(slot, '::before').opacity === '1' && getComputedStyle(slot.firstElementChild).opacity === '0'
+      );
+    });
+    ok(`skeleton covers photo, copy, price and control at ${width}`, loading);
+    if (reduced) {
+      const name = item.getByRole('button', {name: 'Cheese Loaded Fries', exact: true});
+      await name.focus();
+      ok('keyboard focus immediately reveals a pending card', await name.evaluate(el =>
+        getComputedStyle(el).opacity === '1' && getComputedStyle(el.parentElement, '::before').opacity === '0'
+      ));
+      await name.blur();
+    }
+    await item.evaluate(el => {
+      window.fades = [];
+      el.addEventListener('transitionrun', e => {
+        if (e.propertyName === 'opacity') window.fades.push(e.pseudoElement);
+      });
+    });
+    release();
+    await item.locator('.card-photo:not([data-pending]) img').waitFor();
+    await item.evaluate(async el => {
+      await Promise.all(el.getAnimations({subtree: true}).map(animation => animation.finished));
+    });
+    const fades = await page.evaluate(() => window.fades);
+    ok(reduced ? 'reduced motion: instant reveal' : 'skeleton and content crossfade',
+      reduced ? !fades.length : fades.includes('::before') && fades.includes(''));
+    ok(`card geometry stays fixed at ${width}`, before === await geometry());
+    ok(`control revealed at ${width}`, await item.locator('.add-control').evaluate(el =>
+      getComputedStyle(el).opacity === '1' && getComputedStyle(el).pointerEvents === 'auto'
+    ));
+  } finally {
+    release();
+    await page.context().close();
+  }
+});
 let p=await mk();
 await t('home',async()=>{
  await p.goto(B,{waitUntil:'networkidle'});const c=card(p,'Cheese Loaded Fries');await c.scrollIntoViewIfNeeded();await p.waitForTimeout(900);

@@ -60,7 +60,8 @@ export async function savePhoto(tx: Tx, admin: Admin, photo: Photo): Promise<str
   await tx.$executeRaw`
     DELETE FROM media_assets m WHERE m.created_at < now() - interval '7 days'
       AND NOT EXISTS (SELECT 1 FROM product_images WHERE url = '/media/' || m.id || '.webp')
-      AND NOT EXISTS (SELECT 1 FROM categories WHERE image_url = '/media/' || m.id || '.webp')`;
+      AND NOT EXISTS (SELECT 1 FROM categories WHERE image_url = '/media/' || m.id || '.webp')
+      AND NOT EXISTS (SELECT 1 FROM deals WHERE image_url = '/media/' || m.id || '.webp')`;
   return `/media/${photo.id}.webp`;
 }
 

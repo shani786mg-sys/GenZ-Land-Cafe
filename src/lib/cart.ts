@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { useCatalog } from "@/components/catalog-provider";
 import { ordering } from "@/config/ordering";
 import type { Catalog } from "@/lib/catalog";
+import { bestDiscount } from "@/lib/offers";
 import { unitPrice } from "@/lib/pricing";
 import { createStore } from "@/lib/store";
 import type { AddOn, Product, Variant } from "@/lib/types";
@@ -181,13 +182,22 @@ export function useCart() {
       if (line) lines.push(line);
       else dropped.push({ item, name: catalog.getProduct(item.productId)?.name ?? "An item" });
     }
+    const subtotal = lines.reduce((n, l) => n + l.lineTotal, 0);
+    const discountLines = lines.map((l) => ({
+      productId: l.product.id,
+      combo: l.product.type === "combo",
+      unitPrice: l.unitPrice,
+      quantity: l.item.quantity,
+    }));
     return {
       lines,
       /** Saved items that can't be ordered now. Shown in the cart notice. */
       dropped,
       repriced: lines.filter((l) => l.item.seenPrice !== null && l.item.seenPrice !== l.unitPrice),
       count: lines.reduce((n, l) => n + l.item.quantity, 0),
-      subtotal: lines.reduce((n, l) => n + l.lineTotal, 0),
+      subtotal,
+      /** From deals. Promo codes are only known to the server. */
+      discount: bestDiscount(catalog.deals, discountLines, subtotal),
     };
   }, [items, catalog]);
 }

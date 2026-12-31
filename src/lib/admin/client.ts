@@ -58,6 +58,7 @@ export interface Notice {
   id: number;
   text: string;
   tone: "good" | "bad";
+  action?: { label: string; run: () => void };
 }
 const notices = createStore<Notice[]>([]);
 let nextNotice = 0;
@@ -68,6 +69,12 @@ export function notify(text: string, tone: Notice["tone"] = "good") {
   const id = ++nextNotice;
   notices.set((list) => [...list.slice(-2), { id, text, tone }]);
   setTimeout(() => dismissNotice(id), tone === "bad" ? 8000 : 4000);
+}
+/** Stays long enough for someone to look up and reach the button. */
+export function notifyAction(text: string, label: string, run: () => void) {
+  const id = ++nextNotice;
+  notices.set((list) => [...list.slice(-2), { id, text, tone: "good", action: { label, run } }]);
+  setTimeout(() => dismissNotice(id), 20_000);
 }
 
 // ---------- Clock ----------

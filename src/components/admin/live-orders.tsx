@@ -3,8 +3,9 @@
 import { Columns3, Rows3 } from "lucide-react";
 import { useState } from "react";
 import { useCan } from "@/components/admin/admin-context";
-import { ItemList, ModeLabel, OrderActions } from "@/components/admin/order-parts";
-import { Badge, Empty, Failed, Loading, PageHead, Segments, StatusBadge } from "@/components/admin/ui";
+import { CustomerDetails, ItemList, ModeLabel, OrderActions } from "@/components/admin/order-parts";
+import { Badge, Empty, Failed, inputStyle, Loading, PageHead, Segments, StatusBadge } from "@/components/admin/ui";
+import { button } from "@/components/ui/button";
 import { useNow } from "@/lib/admin/client";
 import { formatClock } from "@/lib/admin/dates";
 import { needsAttention, refreshLive, showOrder, useLive } from "@/lib/admin/live";
@@ -19,15 +20,37 @@ const layout = createStore<"board" | "table">("board", {
   parse: (raw) => (raw === "table" ? "table" : "board"),
 });
 
+/** By reference, name or number, the same as All Orders */
+function found(order: StaffOrder, q: string): boolean {
+  const text = q.trim().toLowerCase();
+  if (!text || order.reference.toLowerCase().includes(text)) return true;
+  const digits = text.replace(/\D/g, "").replace(/^(0092|92|0)/, "");
+  return (
+    order.customer?.name.toLowerCase().includes(text) ||
+    (digits.length >= 4 && order.customer?.phone.includes(digits)) ||
+    false
+  );
+}
+
 export function LiveOrders() {
   const { orders, loaded, lost } = useLive();
   const view = layout.use();
   const [mode, setMode] = useState<"all" | "delivery" | "pickup">("all");
-  const shown = orders.filter((o) => mode === "all" || o.mode === mode);
+  const [q, setQ] = useState("");
+  const shown = orders.filter((o) => (mode === "all" || o.mode === mode) && found(o, q));
+  const hidden = orders.length - shown.length;
 
   return (
     <>
       <PageHead title="Live Orders">
+        <input
+          type="search"
+          aria-label="Search open orders by reference, name or number"
+          placeholder="Reference, name or number"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          className={`${inputStyle} w-full sm:w-64`}
+        />
         <Segments
           label="Order type"
           value={mode}
@@ -48,6 +71,22 @@ export function LiveOrders() {
           ]}
         />
       </PageHead>
+      {/* A filter left on must not make someone miss an order */}
+      {hidden > 0 && (
+        <p role="status" className="mb-4 flex flex-wrap items-center gap-x-3 font-semibold text-primary">
+          {hidden} open {hidden === 1 ? "order is" : "orders are"} hidden by your search or filter.
+          <button
+            type="button"
+            onClick={() => {
+              setQ("");
+              setMode("all");
+            }}
+            className={button("quiet", "sm", "underline")}
+          >
+            Show all
+          </button>
+        </p>
+      )}
       {!loaded ? (
         lost ? (
           <Failed message="We can't load the orders." retry={() => void refreshLive()} />
@@ -136,6 +175,11 @@ function OrderCard({ order }: { order: StaffOrder }) {
         </span>
       </button>
       <div className="space-y-3 border-t border-border p-4">
+        {order.customer && (
+          <div className="border-b border-border pb-3 text-sm">
+            <CustomerDetails order={order} address />
+          </div>
+        )}
         <ItemList order={order} />
         {order.instructions && (
           <p className="rounded-sm border border-primary px-3 py-2 text-sm font-semibold break-words">{order.instructions}</p>
@@ -155,15 +199,18 @@ function OrderCard({ order }: { order: StaffOrder }) {
   );
 }
 
+// Keeps the buttons in reach when the table is wider than the screen.
+const pinned = "sticky right-0 border-l border-border bg-surface";
+
 function Table({ orders }: { orders: StaffOrder[] }) {
   if (orders.length === 0) return <Empty>No open orders.</Empty>;
   return (
     <div className="relative overflow-x-auto rounded-md border border-border bg-surface">
-      <table className="w-full min-w-4xl text-left text-sm">
+      <table className="w-full min-w-5xl text-left text-sm">
         <thead className="border-b border-border text-muted">
           <tr>
-            {["Order", "Status", "Placed", "Items", "Type", "Payment", "Total", ""].map((h) => (
-              <th key={h} scope="col" className="px-4 py-3 font-semibold">
+            {["Order", "Customer", "Items", "Type", "Payment", "Status", "Total", ""].map((h) => (
+              <th key={h} scope="col" className={`px-4 py-3 font-semibold ${h ? "" : pinned}`}>
                 {h || <span className="sr-only">Actions</span>}
               </th>
             ))}
@@ -180,17 +227,14 @@ function Table({ orders }: { orders: StaffOrder[] }) {
                 >
                   {o.reference}
                 </button>
+                <p className="whitespace-nowrap text-muted">
+                  {formatClock(o.placedAt)}, <Waiting order={o} />
+                </p>
               </td>
-              <td className="px-4 py-5">
-                <StatusBadge order={o} />
+              <td className="max-w-60 px-4 py-5">
+                <CustomerDetails order={o} address />
               </td>
-              <td className="px-4 py-5 whitespace-nowrap">
-                {formatClock(o.placedAt)}
-                <span className="block text-muted">
-                  <Waiting order={o} />
-                </span>
-              </td>
-              <td className="max-w-80 px-4 py-5">
+              <td className="max-w-80 min-w-48 px-4 py-5">
                 <ItemList order={o} />
                 {o.instructions && <p className="mt-2 font-semibold break-words text-primary">{o.instructions}</p>}
               </td>
@@ -201,8 +245,11 @@ function Table({ orders }: { orders: StaffOrder[] }) {
                 {o.payment && paymentLabels[o.payment.method]}
                 <span className="block text-muted">{o.payment && paymentNames[o.payment.status]}</span>
               </td>
+              <td className="px-4 py-5">
+                <StatusBadge order={o} />
+              </td>
               <td className="price px-4 py-5">{o.totals && formatPrice(o.totals.total)}</td>
-              <td className="px-4 py-3">
+              <td className={`px-4 py-3 ${pinned}`}>
                 <OrderActions key={o.status} order={o} />
               </td>
             </tr>

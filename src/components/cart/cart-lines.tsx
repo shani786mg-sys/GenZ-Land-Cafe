@@ -17,6 +17,7 @@ export function lineDetail({ product, variant, addOns }: CartLine): string {
     product.categoryLabel === product.name ? null : product.categoryLabel,
     variant && [variant.name, variant.detail].filter(Boolean).join(" "),
     ...addOns.map((a) => a.name),
+    product.includes.map((i) => `${i.quantity} × ${i.name}`).join(", "),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -45,9 +46,12 @@ export function CartLines({ lines }: { lines: CartLine[] }) {
         const { item, product } = line;
         return (
           <li key={item.id} data-row={item.id} className="flex gap-3 py-5 min-[23rem]:gap-4">
-            <div className="relative h-16 w-16 shrink-0 min-[23rem]:h-20 min-[23rem]:w-24 rounded-sm border border-border bg-background">
-              <ProductImage product={product} sizes="96px" showLabel={false} />
-            </div>
+            <ProductImage
+              product={product}
+              sizes="(min-width: 23rem) 80px, 64px"
+              showLabel={false}
+              className="w-16 shrink-0 self-start rounded-sm border border-border min-[23rem]:w-20"
+            />
             <div className="min-w-0 flex-1">
               <div className="flex items-start justify-between gap-3">
                 <h3 className="leading-snug font-bold">{product.name}</h3>

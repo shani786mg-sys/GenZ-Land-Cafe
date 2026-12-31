@@ -2,8 +2,17 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { isOpen, nextOpening, type Shift } from "@/lib/hours";
 import { formatPrice } from "@/lib/pricing";
-import type { FulfilmentMode, OrderingInfo, PaymentMethodId, Quote } from "@/lib/types";
+import type { Coordinates, FulfilmentMode, OrderingInfo, PaymentMethodId, Quote } from "@/lib/types";
 import { db, type Tx } from "@/server/db";
+import { env } from "@/server/env";
+
+/** A local test setup must stay closed if the database is copied to a deployment. */
+export function localCheckoutAllowed() {
+  const database = new URL(env().DATABASE_URL);
+  const site = new URL(env().NEXT_PUBLIC_SITE_URL);
+  const loopback = (host: string) => ["localhost", "127.0.0.1", "[::1]"].includes(host);
+  return process.env.NODE_ENV !== "production" && loopback(database.hostname) && loopback(site.hostname);
+}
 
 /**
  * Methods with working code behind them. A database setting alone can never
@@ -65,6 +74,8 @@ export async function loadOrdering(tx: Tx = db(), branchSlug?: string) {
     { label: "Opening hours", done: hours.length > 0 },
     { label: "Delivery or pickup switched on", done: !!branch?.deliveryEnabled || !!branch?.pickupEnabled },
   ];
+  if (settings?.developmentOnly)
+    requirements.push({ label: "Replace development-only restaurant settings before launch", done: localCheckoutAllowed() });
   if (branch?.deliveryEnabled)
     requirements.push(
       { label: "At least one delivery area with its charge", done: zoneRows.length > 0 },
@@ -77,6 +88,10 @@ export async function loadOrdering(tx: Tx = db(), branchSlug?: string) {
 
   const info: OrderingInfo = {
     live: !!settings?.orderingEnabled && missing.length === 0,
+    developmentOnly: !!settings?.developmentOnly,
+    coverage: branch?.deliveryRadiusKm != null && branch.latitude != null && branch.longitude != null
+      ? { latitude: branch.latitude, longitude: branch.longitude, radiusKm: branch.deliveryRadiusKm }
+      : null,
     pauseMessage: settings?.pauseMessage ?? null,
     branch: branch?.slug ?? null,
     timezone: branch?.timezone ?? "Asia/Karachi",
@@ -96,6 +111,26 @@ export async function loadOrdering(tx: Tx = db(), branchSlug?: string) {
 
 export type OrderingState = Awaited<ReturnType<typeof loadOrdering>>;
 
+/** Straight-line distance, not driving distance. Never accept a client-supplied distance. */
+function distanceKm(a: Coordinates, b: Coordinates) {
+  const rad = Math.PI / 180;
+  const h = Math.sin((a.latitude - b.latitude) * rad / 2) ** 2
+    + Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad)
+    * Math.sin((a.longitude - b.longitude) * rad / 2) ** 2;
+  return 2 * 6371.0088 * Math.asin(Math.sqrt(Math.min(1, h)));
+}
+
+export function locationBlock(coverage: OrderingInfo["coverage"], pin?: Coordinates): Quote["blocks"][number] | null {
+  if (!coverage) return null;
+  if (!pin) return { code: "LOCATION_REQUIRED", message: "Add a delivery pin to check your location." };
+  if (distanceKm(coverage, pin) > coverage.radiusKm)
+    return {
+      code: "ZONE_UNSUPPORTED",
+      message: `This address is outside our ${coverage.radiusKm} km delivery radius. Choose pickup or another address.`,
+    };
+  return null;
+}
+
 /** Whether an order can be placed at this moment, before looking at the items. */
 export function orderingBlocks(
   { info }: OrderingState,
@@ -103,10 +138,11 @@ export function orderingBlocks(
   zoneId: string | null,
   subtotal: number,
   now: Date,
+  location?: Coordinates,
 ): Quote["blocks"] {
   if (!info.live) {
     return [
-      { code: "ORDERING_OFF", message: info.pauseMessage ?? "Online ordering isn't open yet." },
+      { code: "ORDERING_OFF", message: info.pauseMessage ?? "Online ordering is disabled." },
     ];
   }
   const blocks: Quote["blocks"] = [];
@@ -133,7 +169,11 @@ export function orderingBlocks(
   const zone = info.zones.find((z) => z.id === zoneId);
   if (!zone) {
     blocks.push({ code: "ZONE_UNSUPPORTED", message: "We don't deliver to that area yet." });
-  } else if (subtotal < zone.minimumOrder) {
+    return blocks;
+  }
+  const outside = locationBlock(info.coverage, location);
+  if (outside) blocks.push(outside);
+  if (subtotal < zone.minimumOrder) {
     blocks.push({
       code: "BELOW_MINIMUM",
       message: `The minimum order for ${zone.name} is ${formatPrice(zone.minimumOrder)}.`,

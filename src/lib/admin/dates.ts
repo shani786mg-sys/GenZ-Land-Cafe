@@ -25,5 +25,12 @@ const shortDate = format({ day: "numeric", month: "short" });
 export const formatClock = (iso: string | number) => clock.format(new Date(iso));
 export const formatDateTime = (iso: string) => dateTime.format(new Date(iso));
 export const formatDate = (iso: string) => date.format(new Date(iso));
+/** With the year once it is far enough off to be mistaken for this one */
+export const formatMoment = (iso: string) =>
+  Math.abs(Date.parse(iso) - Date.now()) > 300 * DAY_MS ? `${formatDate(iso)}, ${formatClock(iso)}` : formatDateTime(iso);
+/** For a date and time field, which has no time zone of its own: always Lahore time. */
+export const toLocalInput = (iso: string | null) =>
+  iso ? new Date(Date.parse(iso) + 5 * 3_600_000).toISOString().slice(0, 16) : "";
+export const fromLocalInput = (value: string) => (value ? new Date(`${value}${OFFSET}`).toISOString() : null);
 /** For a "2026-12-30" day */
 export const formatDay = (day: string) => shortDate.format(dayStart(day));

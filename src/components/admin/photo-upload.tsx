@@ -17,7 +17,9 @@ export function PhotoUpload<T>({
   current,
   others = [],
   onSaved,
+  onPick,
   removable = false,
+  withoutPhoto = "Customers will see an illustration instead.",
 }: {
   /** Where the photo goes, e.g. /products/plain-fries/image */
   path: string;
@@ -25,8 +27,12 @@ export function PhotoUpload<T>({
   name: string;
   current: string | null;
   others?: string[];
-  onSaved: (data: T) => void;
+  onSaved?: (data: T) => void;
+  /** For an item that isn't saved yet: hands over the photo instead of sending it */
+  onPick?: (photo: Blob | null) => void;
   removable?: boolean;
+  /** What removing the photo means for customers */
+  withoutPhoto?: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [picked, setPicked] = useState<{ blob: Blob; url: string; warning: boolean } | null>(null);
@@ -46,6 +52,7 @@ export function PhotoUpload<T>({
     setBusy(false);
     if (!blob) return setError("This file can't be read as a photo. Use a JPG, PNG or WebP.");
     setPicked({ blob, url: URL.createObjectURL(blob), warning: namedAfterAnother(file.name, slug, others) });
+    onPick?.(blob);
   };
 
   const send = async (options: { method: "PUT" | "DELETE"; file?: Blob }, done: string) => {
@@ -59,12 +66,13 @@ export function PhotoUpload<T>({
     if (!result.ok) return setError(failure(result));
     setPicked(null);
     notify(done);
-    onSaved(result.data);
+    onSaved?.(result.data);
   };
 
   const shown = picked?.url ?? current;
   return (
-    <div>
+    // Positioned, so the hidden file field can't push the panel around it out of place
+    <div className="relative">
       <div className="relative flex aspect-5/4 items-center justify-center overflow-hidden rounded-sm border border-border bg-background">
         {shown ? (
           // A local preview or one of our own files, so there is nothing to optimize.
@@ -96,15 +104,25 @@ export function PhotoUpload<T>({
       <div className="mt-3 flex flex-wrap gap-2">
         {picked ? (
           <>
+            {!onPick && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void send({ method: "PUT", file: picked.blob }, `Photo saved for ${name}.`)}
+                className={button("primary", "sm", "flex-1")}
+              >
+                {busy ? "Saving…" : "Save photo"}
+              </button>
+            )}
             <button
               type="button"
               disabled={busy}
-              onClick={() => void send({ method: "PUT", file: picked.blob }, `Photo saved for ${name}.`)}
-              className={button("primary", "sm", "flex-1")}
+              onClick={() => {
+                setPicked(null);
+                onPick?.(null);
+              }}
+              className={button("outline", "sm")}
             >
-              {busy ? "Saving…" : "Save photo"}
-            </button>
-            <button type="button" disabled={busy} onClick={() => setPicked(null)} className={button("outline", "sm")}>
               Discard
             </button>
           </>
@@ -125,7 +143,7 @@ export function PhotoUpload<T>({
                 type="button"
                 disabled={busy}
                 onClick={() => {
-                  if (window.confirm(`Remove the photo of ${name}? Customers will see an illustration instead.`))
+                  if (window.confirm(`Remove the photo of ${name}? ${withoutPhoto}`))
                     void send({ method: "DELETE" }, `Photo removed from ${name}.`);
                 }}
                 className={button("dangerQuiet", "sm")}

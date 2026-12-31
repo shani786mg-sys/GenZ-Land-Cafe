@@ -1,8 +1,9 @@
 import "server-only";
+import { bestDiscount, offOrder, type DiscountLine, type DiscountRule } from "@/lib/offers";
 import { computeTotals, formatPrice, unitPrice } from "@/lib/pricing";
 import type { ItemProblem, Product, Quote, QuotedItem } from "@/lib/types";
 import { db, type Tx } from "@/server/db";
-import { productInclude, toProduct, type ProductRow } from "@/server/menu";
+import { liveCode, loadDeals, onSale, productInclude, toProduct, type ProductRow } from "@/server/menu";
 import { loadOrdering, orderingBlocks, type OrderingState } from "@/server/ordering";
 import type { QuoteInput } from "@/server/schemas";
 
@@ -32,24 +33,28 @@ export interface PricedCart {
   ordering: OrderingState;
   /** Database rows behind each item, in cart order. Undefined where not found. */
   rows: (ProductRow | undefined)[];
-  promo: { id: string; discount: number; perCustomerLimit: number | null } | null;
+  /** Only when the code is what gives the discount. A code that isn't used isn't spent. */
+  promo: { id: string; perCustomerLimit: number | null } | null;
 }
 
-async function findPromo(tx: Tx, code: string, subtotal: number, now: Date) {
-  const promo = await tx.promoCode.findUnique({ where: { code } });
-  const usable =
-    promo?.active &&
-    (!promo.startsAt || promo.startsAt <= now) &&
-    (!promo.endsAt || promo.endsAt > now) &&
-    (promo.usageLimit === null || promo.usedCount < promo.usageLimit);
-  if (!promo || !usable) return "That promo code isn't valid.";
+async function findPromo(tx: Tx, code: string, lines: DiscountLine[], subtotal: number, now: Date) {
+  const promo = await tx.promoCode.findFirst({
+    where: { code, ...liveCode(now) },
+    include: { products: { include: { product: { select: { slug: true } } } } },
+  });
+  if (!promo || (promo.usageLimit !== null && promo.usedCount >= promo.usageLimit))
+    return "That promo code isn't valid.";
   if (subtotal < promo.minSubtotalMinor)
     return `That promo code needs an order of ${formatPrice(promo.minSubtotalMinor)} or more.`;
-  // Whole-percent discounts round down to the paisa, on integers only.
-  const raw =
-    promo.type === "PERCENT" ? Math.floor((subtotal * promo.value) / 100) : promo.value;
-  const discount = Math.min(raw, promo.maxDiscountMinor ?? raw, subtotal);
-  return { id: promo.id, discount, perCustomerLimit: promo.perCustomerLimit };
+  const rule: DiscountRule = {
+    type: promo.type === "PERCENT" ? "percent" : "fixed",
+    value: promo.value,
+    productIds: promo.wholeMenu ? null : promo.products.map((p) => p.product.slug),
+    minSubtotal: promo.minSubtotalMinor,
+    maxDiscount: promo.maxDiscountMinor,
+  };
+  if (offOrder(rule, lines, subtotal) === 0) return "That promo code doesn't cover anything in your cart.";
+  return { id: promo.id, name: promo.code, perCustomerLimit: promo.perCustomerLimit, rule };
 }
 
 /**
@@ -63,8 +68,7 @@ export async function priceCart(
   const found = await tx.product.findMany({
     where: {
       slug: { in: [...new Set(input.items.map((i) => i.productId))] },
-      active: true,
-      category: { active: true },
+      ...onSale(now),
     },
     include: productInclude,
   });
@@ -97,14 +101,21 @@ export async function priceCart(
   });
 
   const subtotal = items.reduce((sum, i) => sum + (i.lineTotal ?? 0), 0);
-  const blocks = orderingBlocks(ordering, input.mode, input.zoneId, subtotal, now);
+  const blocks = orderingBlocks(ordering, input.mode, input.zoneId, subtotal, now, input.location);
 
-  let promo: PricedCart["promo"] = null;
-  if (input.promoCode) {
-    const result = await findPromo(tx, input.promoCode, subtotal, now);
+  const lines = input.items.flatMap((item, i): DiscountLine[] => {
+    const unit = items[i]?.unitPrice;
+    const combo = rows[i]?.type === "COMBO";
+    return unit == null ? [] : [{ productId: item.productId, combo, unitPrice: unit, quantity: item.quantity }];
+  });
+  let code: Exclude<Awaited<ReturnType<typeof findPromo>>, string> | undefined;
+  // While items can't be ordered the cart explains that first.
+  if (input.promoCode && lines.length > 0) {
+    const result = await findPromo(tx, input.promoCode, lines, subtotal, now);
     if (typeof result === "string") blocks.push({ code: "INVALID_PROMO", message: result });
-    else promo = result;
+    else code = result;
   }
+  const discount = bestDiscount(await loadDeals(tx, now), lines, subtotal, code);
 
   const zone = ordering.info.zones.find((z) => z.id === input.zoneId);
   const zoneRow = ordering.zoneRows.find((z) => z.slug === input.zoneId);
@@ -114,10 +125,11 @@ export async function priceCart(
   return {
     ordering,
     rows,
-    promo,
+    promo: code && discount?.fromCode ? { id: code.id, perCustomerLimit: code.perCustomerLimit } : null,
     quote: {
       items,
-      totals: computeTotals(subtotal, input.mode, zone, promo?.discount),
+      totals: computeTotals(subtotal, input.mode, zone, discount?.amount),
+      discount: discount && { label: discount.label, fromCode: discount.fromCode },
       blocks,
       ready:
         blocks.length === 0 && items.every((i) => !i.problem && i.previousUnitPrice === null),

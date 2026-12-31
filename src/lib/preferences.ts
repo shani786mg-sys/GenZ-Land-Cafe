@@ -31,7 +31,10 @@ export const usePreferences = store.use;
 /** The chosen area, if the café still delivers there. */
 export function useDeliveryZone(): DeliveryZone | undefined {
   const { zoneId } = usePreferences();
-  return useCatalog().ordering.zones.find((z) => z.id === zoneId);
+  const { zones, coverage } = useCatalog().ordering;
+  // A single radius-based area is checked by pin; there is no area choice to make.
+  if (coverage && zones.length === 1) return zones[0];
+  return zones.find((z) => z.id === zoneId);
 }
 
 export const updatePreferences = (patch: Partial<OrderPreferences>) =>
